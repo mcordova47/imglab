@@ -5,10 +5,14 @@ import { opRegistry } from "../ops/registry";
 import { isCurveParam, type ParamValue } from "../ops/types";
 import type { Renderer } from "../render/Renderer";
 import { fixtureBitmap } from "./fixture";
+import { cropOutput, identityOutput, type Geometry } from "../doc/geometry";
+import { checkExactTurns, checkGeometry, geometryCases } from "./geometryTests";
 
 interface Case {
   name: string;
   ops: OpInstance[];
+  /** Crop/rotation; none means the whole image, upright. */
+  geometry?: Geometry;
 }
 
 /** Every op at each numeric param's min and max, plus each op's own extra cases. */
@@ -39,8 +43,10 @@ interface Result {
 
 /** Returns true if every case matched (or was written). */
 export async function runGoldenTests(renderer: Renderer, update: boolean): Promise<boolean> {
-  renderer.setImage(await fixtureBitmap());
-  const all = cases();
+  const bitmap = await fixtureBitmap();
+  const { width, height } = bitmap;
+  renderer.setImage(bitmap);
+  const all = [...cases(), ...geometryCases(width, height)];
   let failed = 0;
   let written = 0;
 
@@ -49,8 +55,14 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
   const fixture = await renderer.exportRGBA();
   await compare("fixture", fixture, update);
 
+  const checks = [...checkGeometry(), ...(await checkExactTurns(renderer, fixture))];
+  for (const f of checks) log(`golden: FAIL geometry: ${f}`);
+  if (!checks.length) log("golden: geometry checks passed (pure crop math, exact quarter turns)");
+  failed += checks.length ? 1 : 0;
+
   for (const c of all) {
     renderer.setOps(c.ops);
+    renderer.setOutput(c.geometry ? cropOutput(c.geometry, width, height) : identityOutput(width, height));
     const image = await renderer.exportRGBA();
     const isIdentity = c.name === "identity";
     const reference = isIdentity ? "fixture" : c.name;

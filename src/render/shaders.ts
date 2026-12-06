@@ -67,16 +67,42 @@ export const IMPORT_SHADER = opShader({
   wgsl: `fn apply(px: vec2i) -> vec4f { let c = load(px); return vec4f(to_linear(c.rgb), c.a); }`,
 });
 
-/** Linear working texture → sRGB-encoded 8-bit, for export. */
-export const ENCODE_SHADER = /* wgsl */ `
+/** Bilinear read at a continuous pixel position (pixel centres at +0.5), clamped to the edges. */
+const BILINEAR_FN = /* wgsl */ `
+fn bilinear(t: texture_2d<f32>, p: vec2f) -> vec4f {
+  let q = p - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  let m = vec2i(textureDimensions(t)) - 1;
+  let a = textureLoad(t, clamp(i, vec2i(0), m), 0);
+  let b = textureLoad(t, clamp(i + vec2i(1, 0), vec2i(0), m), 0);
+  let c = textureLoad(t, clamp(i + vec2i(0, 1), vec2i(0), m), 0);
+  let d = textureLoad(t, clamp(i + vec2i(1, 1), vec2i(0), m), 0);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+`;
+
+/**
+ * The output transform for export: crop, quarter turns and straighten, applied to
+ * the linear working texture, encoded as sRGB 8-bit. Each output pixel centre maps
+ * through the affine to the source; on an unrotated crop that lands exactly on a
+ * source pixel centre, so pixels are copied unchanged.
+ * Uniform: m = (a, b, c, d), t = (e, f): src = m.xy·u + m.zw·v + t.
+ */
+export const OUTPUT_SHADER = /* wgsl */ `
+struct Out { m: vec4f, t: vec2f, _pad: vec2f };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> o: Out;
 ${COLOR_FNS}
+${BILINEAR_FN}
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let px = vec2i(id.xy);
-  if (any(px >= vec2i(textureDimensions(src)))) { return; }
-  let c = clamp(textureLoad(src, px, 0), vec4f(0.0), vec4f(1.0));
+  if (any(px >= vec2i(textureDimensions(dst)))) { return; }
+  let u = vec2f(px) + 0.5;
+  let p = o.m.xy * u.x + o.m.zw * u.y + o.t;
+  let c = clamp(bilinear(src, p), vec4f(0.0), vec4f(1.0));
   textureStore(dst, px, vec4f(to_srgb(c.rgb), c.a));
 }
 `;
@@ -101,17 +127,23 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 `;
 
 /**
- * Draws the working texture into the canvas with the current view (zoom/pan).
- * View uniform layout (12 floats): canvas.xy, image.xy, center.xy, scale, pad, bg.rgba
+ * Draws the working texture into the canvas with the current view (zoom/pan) and
+ * output transform (crop/rotation). The view is in output coordinates; `m`/`t` map
+ * output → source pixels. With `clip` 0, the image beyond the output rect shows too.
+ * View uniform layout (20 floats):
+ *   canvas.xy, output.xy, center.xy, scale, clip, bg.rgba, m.abcd, t.ef, source.xy
  */
 export const DISPLAY_SHADER = /* wgsl */ `
 struct View {
   canvas: vec2f,
-  image: vec2f,
+  output: vec2f,
   center: vec2f,
   scale: f32,
-  _pad: f32,
+  clip: f32,
   bg: vec4f,
+  m: vec4f,
+  t: vec2f,
+  source: vec2f,
 };
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -120,10 +152,12 @@ ${COLOR_FNS}
 ${FULLSCREEN_VS}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-  let img = (pos.xy - v.canvas * 0.5) / v.scale + v.center;
-  let uv = img / v.image;
+  let out = (pos.xy - v.canvas * 0.5) / v.scale + v.center;
+  let uv = (v.m.xy * out.x + v.m.zw * out.y + v.t) / v.source;
   let c = textureSample(tex, samp, uv);
-  let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
+  let in_source = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
+  let in_output = all(out >= vec2f(0.0)) && all(out <= v.output);
+  let inside = in_source && (in_output || v.clip == 0.0);
   let rgb = to_srgb(clamp(c.rgb, vec3f(0.0), vec3f(1.0)));
   return vec4f(select(v.bg.rgb, rgb, inside), 1.0);
 }

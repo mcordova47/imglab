@@ -1,13 +1,17 @@
 import type { OpInstance } from "../doc/document";
+import { identityOutput, type OutputTransform } from "../doc/geometry";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
-import { DISPLAY_SHADER, ENCODE_SHADER, IMPORT_SHADER, MIP_SHADER, opShader } from "./shaders";
+import { DISPLAY_SHADER, IMPORT_SHADER, MIP_SHADER, OUTPUT_SHADER, opShader } from "./shaders";
 
-/** What part of the image is on screen. `zoom` is CSS pixels per image pixel. */
+/**
+ * What part of the output (the cropped, rotated image) is on screen.
+ * `zoom` is CSS pixels per output pixel.
+ */
 export interface View {
   zoom: number;
-  /** Image coordinate shown at the centre of the canvas. */
+  /** Output coordinate shown at the centre of the canvas. */
   cx: number;
   cy: number;
 }
@@ -39,7 +43,9 @@ interface WorkTexture {
 
 /**
  * The only code that talks to the GPU. Holds the source pixels, evaluates the op
- * stack into a linear float working texture, and draws it into the canvas.
+ * stack into a linear float working texture at full source size, and draws it into
+ * the canvas through the output transform (crop, rotation, straighten). Export
+ * applies the same transform.
  *
  * Work is coalesced to one evaluation per animation frame, and a new evaluation
  * isn't queued until the previous one finishes, so dragging a slider on a huge
@@ -53,6 +59,7 @@ export class Renderer {
   private result: WorkTexture | null = null;
   private ops: readonly OpInstance[] = [];
   private view: View = { zoom: 1, cx: 0, cy: 0 };
+  private output: OutputTransform = identityOutput(1, 1);
 
   private chainDirty = false;
   private displayDirty = true;
@@ -68,7 +75,7 @@ export class Renderer {
   /** Op passes dispatched by the latest evaluation (for the self-test). */
   lastOpPasses = 0;
   private readonly importPipeline: GPUComputePipeline;
-  private readonly encodePipeline: GPUComputePipeline;
+  private readonly outputPipeline: GPUComputePipeline;
   private readonly mipPipeline: GPURenderPipeline;
   private readonly displayPipeline: GPURenderPipeline;
   private readonly paramBuffers = new Map<string, GPUBuffer>();
@@ -133,7 +140,7 @@ export class Renderer {
       );
     }
     this.importPipeline = compute("import", IMPORT_SHADER, opPipelineLayout);
-    this.encodePipeline = compute("encode", ENCODE_SHADER, "auto");
+    this.outputPipeline = compute("output", OUTPUT_SHADER, "auto");
 
     const render = (label: string, code: string, targetFormat: GPUTextureFormat) => {
       const module = this.shaderModule(label, code);
@@ -151,7 +158,7 @@ export class Renderer {
       device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.emptyParams = uniform(MAX_PARAMS * 4);
     this.identityLut = this.createLut(IDENTITY_CURVES).view;
-    this.viewBuffer = uniform(12 * 4);
+    this.viewBuffer = uniform(20 * 4);
     this.linearSampler = device.createSampler({
       magFilter: "linear",
       minFilter: "linear",
@@ -180,6 +187,11 @@ export class Renderer {
     return this.source ? { width: this.source.width, height: this.source.height } : null;
   }
 
+  /** Size of what's displayed and exported: the source after the output transform. */
+  get outputSize(): { width: number; height: number } | null {
+    return this.source ? { width: this.output.width, height: this.output.height } : null;
+  }
+
   setImage(bitmap: ImageBitmap) {
     const { width, height } = bitmap;
     const max = this.device.limits.maxTextureDimension2D;
@@ -203,7 +215,15 @@ export class Renderer {
     ]);
     this.work = [this.createWorkTexture(width, height, "A"), this.createWorkTexture(width, height, "B")];
     this.result = null;
+    this.output = identityOutput(width, height);
     this.chainDirty = true;
+    this.schedule();
+  }
+
+  /** Crop/rotation applied after the op chain, for both display and export. */
+  setOutput(output: OutputTransform) {
+    this.output = output;
+    this.displayDirty = true;
     this.schedule();
   }
 
@@ -489,19 +509,23 @@ export class Renderer {
     });
     if (this.result && this.source) {
       const scale = this.view.zoom * window.devicePixelRatio;
+      const { width, height, toSource, clip } = this.output;
       this.device.queue.writeBuffer(
         this.viewBuffer,
         0,
         new Float32Array([
           target.width,
           target.height,
-          this.source.width,
-          this.source.height,
+          width,
+          height,
           this.view.cx,
           this.view.cy,
           scale,
-          0,
+          clip ? 1 : 0,
           ...BACKGROUND,
+          ...toSource,
+          this.source.width,
+          this.source.height,
         ]),
       );
       pass.setPipeline(this.displayPipeline);
@@ -523,13 +547,18 @@ export class Renderer {
 
   // ── Export ────────────────────────────────────────────────────────────────
 
-  /** Render the current document at full resolution as sRGB 8-bit RGBA. */
+  /** Render the current document through the output transform as sRGB 8-bit RGBA. */
   async exportRGBA(): Promise<RGBAImage> {
     if (!this.source) throw new Error("No image to export.");
-    const { width, height } = this.source;
+    const { width, height, toSource } = this.output;
     const encoder = this.device.createCommandEncoder();
     if (this.chainDirty || !this.result) this.encodeChain(encoder);
     const result = this.result!;
+    const params = this.device.createBuffer({
+      size: 8 * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(params, 0, new Float32Array([...toSource, 0, 0]));
 
     const out = this.device.createTexture({
       size: [width, height],
@@ -537,14 +566,15 @@ export class Renderer {
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
     });
     const pass = encoder.beginComputePass();
-    pass.setPipeline(this.encodePipeline);
+    pass.setPipeline(this.outputPipeline);
     pass.setBindGroup(
       0,
       this.device.createBindGroup({
-        layout: this.encodePipeline.getBindGroupLayout(0),
+        layout: this.outputPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: result.level0 },
           { binding: 1, resource: out.createView() },
+          { binding: 2, resource: { buffer: params } },
         ],
       }),
     );
@@ -571,6 +601,7 @@ export class Renderer {
     }
     buffer.unmap();
     buffer.destroy();
+    params.destroy();
     out.destroy();
     return { data, width, height };
   }
