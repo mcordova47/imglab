@@ -5,13 +5,15 @@ import { opRegistry } from "../ops/registry";
 import type { Renderer } from "../render/Renderer";
 import { fixtureBitmap } from "./fixture";
 import { cropOutput, identityOutput, type Geometry } from "../doc/geometry";
-import { checkExactTurns, checkGeometry, geometryCases } from "./geometryTests";
+import { checkBoxDownsample, checkExactTurns, checkGeometry, geometryCases } from "./geometryTests";
 
 interface Case {
   name: string;
   ops: OpInstance[];
   /** Crop/rotation; none means the whole image, upright. */
   geometry?: Geometry;
+  /** Export size, if resized. */
+  size?: { width: number; height: number };
 }
 
 /** Every op at each param's min and max, plus each op's own extra cases. */
@@ -53,15 +55,22 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
   const fixture = await renderer.exportRGBA();
   await compare("fixture", fixture, update);
 
-  const checks = [...checkGeometry(), ...(await checkExactTurns(renderer, fixture))];
+  const checks = [
+    ...checkGeometry(),
+    ...(await checkExactTurns(renderer, fixture)),
+    ...(await checkBoxDownsample(renderer)),
+  ];
+  renderer.setImage(bitmap); // the downsample check used its own image
   for (const f of checks) log(`golden: FAIL geometry: ${f}`);
-  if (!checks.length) log("golden: geometry checks passed (pure crop math, exact quarter turns)");
+  if (!checks.length) {
+    log("golden: geometry checks passed (pure crop math, exact quarter turns, box downsample)");
+  }
   failed += checks.length ? 1 : 0;
 
   for (const c of all) {
     renderer.setOps(c.ops);
     renderer.setOutput(c.geometry ? cropOutput(c.geometry, width, height) : identityOutput(width, height));
-    const image = await renderer.exportRGBA();
+    const image = await renderer.exportRGBA(c.size);
     const isIdentity = c.name === "identity";
     const reference = isIdentity ? "fixture" : c.name;
     const r = await compare(reference, image, update && !isIdentity);

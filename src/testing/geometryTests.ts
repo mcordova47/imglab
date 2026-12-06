@@ -17,7 +17,8 @@ import {
   type Geometry,
   type Rect,
 } from "../doc/geometry";
-import type { Renderer, RGBAImage } from "../render/Renderer";
+import { exportSize } from "../app/exportSize";
+import { downsampleTaps, type Renderer, type RGBAImage } from "../render/Renderer";
 
 /**
  * Crop and rotation tests. There's no unit-test runner, so the pure geometry
@@ -28,6 +29,8 @@ export interface GeometryCase {
   name: string;
   ops: OpInstance[];
   geometry: Geometry;
+  /** Export size, if resized. */
+  size?: { width: number; height: number };
 }
 
 /** Golden cases on the fixture (width × height). */
@@ -43,7 +46,61 @@ export function geometryCases(width: number, height: number): GeometryCase[] {
       geometry: norm({ quarterTurns: 3, straighten: 0, crop: { x: 24, y: 40, width: 120, height: 100 } }),
     },
     { name: "geometry-straighten", ops: [], geometry: norm({ quarterTurns: 0, straighten: 10, crop: null }) },
+    {
+      // Turned, then exported with its long edge at 100 px (box-filtered down from 256).
+      name: "geometry-resize",
+      ops: [],
+      geometry: norm({ quarterTurns: 1, straighten: 0, crop: null }),
+      size: exportSize({ mode: "longEdge", longEdge: 100 }, { width: height, height: width }),
+    },
   ];
+}
+
+/**
+ * GPU check: shrinking by exactly 4× must average each 4×4 block in linear light
+ * (a box filter), not take one bilinear tap per pixel. Uses its own image of thin
+ * lines (one tap per pixel would miss them entirely), so it replaces the
+ * renderer's image: set the fixture again afterwards.
+ */
+export async function checkBoxDownsample(renderer: Renderer): Promise<string[]> {
+  const W = 64;
+  const H = 48;
+  const pixels = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      pixels[i] = x % 4 === 0 ? 255 : 0; // red: one column in four
+      pixels[i + 1] = y % 4 === 1 ? 255 : 0; // green: one row in four
+      pixels[i + 2] = Math.round((x / (W - 1)) * 255); // blue: smooth ramp
+      pixels[i + 3] = 255;
+    }
+  }
+  const bitmap = await createImageBitmap(new ImageData(pixels, W, H), { premultiplyAlpha: "none" });
+  renderer.setImage(bitmap);
+  renderer.setOps([]);
+  const source = await renderer.exportRGBA();
+  const k = 4;
+  const img = await renderer.exportRGBA({ width: W / k, height: H / k });
+  const fixture = source;
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const enc = (l: number) => Math.round(255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055));
+  let worst = 0;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let j = 0; j < k; j++) {
+          for (let i = 0; i < k; i++) sum += lin(fixture.data[((y * k + j) * W + x * k + i) * 4 + c]);
+        }
+        const expected = enc(sum / (k * k));
+        worst = Math.max(worst, Math.abs(img.data[(y * img.width + x) * 4 + c] - expected));
+      }
+    }
+  }
+  return worst > 2 ? [`4× downsample differs from a 4×4 box average by up to ${worst}/255`] : [];
 }
 
 /** Pure geometry assertions. Returns failure messages. */
@@ -110,6 +167,18 @@ export function checkGeometry(): string[] {
       JSON.stringify({ x: (W - H) / 2, y: 0, width: H, height: H }),
     "square from a landscape photo is the centred full-height square",
   );
+  // Export sizes.
+  const same = (a: { width: number; height: number }, w: number, h: number) => a.width === w && a.height === h;
+  expect(same(exportSize({ mode: "longEdge", longEdge: 3000 }, { width: W, height: H }), 3000, 2250), "long edge, landscape");
+  expect(same(exportSize({ mode: "longEdge", longEdge: 3000 }, { width: H, height: W }), 2250, 3000), "long edge, portrait");
+  expect(same(exportSize({ mode: "exact", width: 3000 }, { width: 3024, height: 3024 }), 3000, 3000), "exact keeps a square square");
+  expect(same(exportSize({ mode: "original" }, { width: 3024, height: 3024 }), 3024, 3024), "original size");
+  const t1 = downsampleTaps(8064 / 3000, 13);
+  const t2 = downsampleTaps(40, 13);
+  expect(t1.taps === 3 && t1.level === 0, "2.7× shrink: 3×3 taps from full size");
+  expect(t2.level === 3 && t2.taps === 5, "40× shrink: 5×5 taps from mip 3");
+  expect(downsampleTaps(1, 13).taps === 1, "1:1 export is one tap");
+
   expect(normalizeGeometry({ quarterTurns: 0, straighten: 0, crop: { x: 0, y: 0, width: W, height: H } }, W, H).crop === null, "a whole-image crop normalises to no crop");
   return fails;
 }

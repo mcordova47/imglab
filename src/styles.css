@@ -304,6 +304,57 @@ button.active {
   font-variant-numeric: tabular-nums;
 }
 
+/* ── Export size ── */
+
+.export-popover {
+  position: fixed;
+  top: 40px;
+  left: 60px;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: auto auto auto auto auto;
+  align-items: center;
+  justify-items: start;
+  gap: 8px 6px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Rows lay out on the popover's columns, so the fields line up. */
+.export-row {
+  display: contents;
+}
+
+.export-row input[type="radio"] {
+  grid-column: 1; /* each row starts a new grid row */
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.export-row input[type="number"] {
+  width: 64px;
+  font: inherit;
+  color: var(--text);
+  background: #1c1c1f;
+  border: 1px solid #44444b;
+  border-radius: 4px;
+  padding: 2px 4px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.export-actions {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
 button.primary {
   background: var(--accent);
   border-color: var(--accent);

@@ -1,4 +1,5 @@
 import { rotate90, setCrop, setParam, setStraighten, withImage } from "../doc/document";
+import { exportSize } from "../app/exportSize";
 import { cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, writeImage } from "../io/files";
@@ -67,6 +68,15 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     log(`selftest: FAIL expected a ${expected}×${expected} export, got ${image.width}×${image.height}`);
     return false;
   }
+  // Resized export: long edge 1500, box-filtered down from the 3000 px crop.
+  t0 = performance.now();
+  const small = await renderer.exportRGBA(exportSize({ mode: "longEdge", longEdge: 1500 }, image));
+  log(`selftest: resized export readback ${ms(t0)} (${small.width}×${small.height})`);
+  if (small.width !== Math.min(1500, expected) || small.height !== Math.min(1500, expected)) {
+    log(`selftest: FAIL resized export is ${small.width}×${small.height}`);
+    return false;
+  }
+
   t0 = performance.now();
   await writeImage(output, image);
   log(`selftest: encode + write ${ms(t0)} → ${output}`);
