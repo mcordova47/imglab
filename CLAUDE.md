@@ -50,4 +50,5 @@ Shared pieces:
 
 - Tools are installed with Homebrew, not curl|sh installers.
 - Name the measured numbers (from self-test) when claiming something is fast enough.
+- CI (.github/workflows/ci.yml) runs `npm run check`, `cargo fmt --check` and `cargo clippy -D warnings` on every pull request. It can't run the GPU tests (no GPU on GitHub's runners), so run `npm run test:golden` and the self-test locally. Run `cargo fmt` after editing Rust.
 - One branch and one pull request per feature. Run `npx tsc --noEmit`, `npm run test:unit` and `npm run test:golden` before opening it, and the self-test after renderer or UI changes. During tests, any UI error (React, uncaught, WGSL) fails the run. The self-test exercises the UI; the golden tests drive the renderer directly (see [src/testing/scene.ts](src/testing/scene.ts)).
