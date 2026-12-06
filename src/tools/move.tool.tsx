@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { editor } from "../app/editor";
 import { useObservable } from "../app/observable";
 import { isEnabled, runCommand } from "../commands/registry";
-import { allLayers, ROOT_ID, setTransform, translateLayers, type Layer } from "../doc/document";
+import { allLayers, findLayer, ROOT_ID, setTransform, translateLayers, type Layer } from "../doc/document";
+import { scaleTextLayer } from "../app/textRaster";
+import { editTextAt } from "./text.tool";
 import type { Point } from "../doc/geometry";
 import { docStore, useDocument } from "../doc/store";
 import {
@@ -172,9 +174,16 @@ function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBo
 
   const startScale = (e: React.PointerEvent, handle: ScaleHandle) => {
     if (e.button !== 0) return;
+    // Text scales by its font size (proportionally), so it's drawn afresh and stays sharp.
+    const layer = findLayer(docStore.get().root, layerId);
+    const text = layer?.kind === "text" ? layer : null;
     followDrag(
       e,
       (ev) => {
+        if (text) {
+          docStore.update((d) => scaleTextLayer(d, text, handle, canvasPoint(ev)), { group: "move:scale" });
+          return;
+        }
         const next = scaleTransform(t, w, h, handle, canvasPoint(ev), ev.shiftKey);
         docStore.update((d) => setTransform(d, layerId, next), { group: "move:scale" });
       },
@@ -255,6 +264,10 @@ function MoveStrip() {
 
 // ── Tool ────────────────────────────────────────────────────────────────────
 
+const DOUBLE_CLICK_MS = 400;
+/** The last press that hit a layer, to notice a double click. */
+let lastClick: { id: string; time: number } | null = null;
+
 export default defineTool({
   id: "move",
   label: "Move",
@@ -264,6 +277,15 @@ export default defineTool({
   onPointerDown(e) {
     const start = canvasPoint(e);
     const hit = layerAt(docStore.get().root, start);
+    // A second click on a text layer edits its text, with the text tool.
+    const now = performance.now();
+    const again = hit && lastClick && lastClick.id === hit.layer.id && now - lastClick.time < DOUBLE_CLICK_MS;
+    lastClick = hit ? { id: hit.layer.id, time: now } : null;
+    if (again && hit.layer.kind === "text") {
+      lastClick = null;
+      editTextAt(hit.layer, start);
+      return;
+    }
     if (hit) {
       const current = new Set(selectedIds());
       const inSelection = [hit.layer, ...hit.ancestors].some((l) => current.has(l.id));

@@ -272,7 +272,9 @@ export function duplicateLayers(doc: Document, ids: readonly string[]): { doc: D
   for (const id of chosen) {
     const original = findLayer(root, id)!;
     const place = findParent(root, id)!;
-    const copy = { ...cloneLayer(original), name: `${original.name} copy` };
+    // An unnamed text layer is labelled by its text, so its copy stays unnamed too.
+    const name = original.kind === "text" && !original.name ? "" : `${original.name} copy`;
+    const copy = { ...cloneLayer(original), name };
     root = insertLayer(root, place.parent.id, place.index + 1, copy);
     copies.push(copy.id);
   }

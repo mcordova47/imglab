@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { anchoredTransform, layerToCanvas } from "../app/textRaster";
 import { apply } from "./geometry";
+import { layerBox, provideTextSize } from "./transform";
 import { canvasToLayer } from "../render/Renderer";
 import {
   addLayer,
   blankDocument,
+  duplicateLayers,
+  translateLayers,
   findLayer,
   groupLayers,
   layerLabel,
@@ -130,5 +133,29 @@ describe("anchoring text while it changes size", () => {
     const back = apply(canvasToLayer(t, 90, 30), p);
     expect(back.x).toBeCloseTo(q.x, 9);
     expect(back.y).toBeCloseTo(q.y, 9);
+  });
+});
+
+describe("text layers and the move tool", () => {
+  it("are boxed by their raster size", () => {
+    provideTextSize(() => ({ width: 321, height: 87 }));
+    const { doc, id } = withText();
+    expect(layerBox(text(doc, id))).toEqual({ transform: text(doc, id).transform, width: 321, height: 87 });
+  });
+
+  it("duplicate with new ids, the same raster, and no name (so they're labelled by their text)", () => {
+    const { doc, id } = withText();
+    const { doc: next, ids } = duplicateLayers(doc, [id]);
+    const copy = text(next, ids[0]);
+    expect(copy.id).not.toBe(id);
+    expect(copy.ops.map((o) => o.uid)).not.toEqual(text(doc, id).ops.map((o) => o.uid));
+    expect(pixelSourceId(copy)).toBe(pixelSourceId(text(doc, id)));
+    expect(copy.name).toBe("");
+    expect(layerLabel(copy)).toBe("dova");
+  });
+
+  it("move with translateLayers", () => {
+    const { doc, id } = withText();
+    expect(text(translateLayers(doc, [id], 7, -3), id).transform).toMatchObject({ x: 57, y: 57 });
   });
 });

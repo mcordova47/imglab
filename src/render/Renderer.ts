@@ -108,6 +108,15 @@ interface GroupCache {
   rendered: Rendered;
 }
 
+/**
+ * Upright 1:1 text is drawn on whole canvas pixels (copied, not resampled), so it
+ * stays crisp even if a move or an edit left its transform between pixels.
+ */
+function onPixelGrid(t: Transform, w: number, h: number): Transform {
+  if (t.scaleX !== 1 || t.scaleY !== 1 || t.rotation % 360 !== 0) return t;
+  return { ...t, x: Math.round(t.x - w / 2) + w / 2, y: Math.round(t.y - h / 2) + h / 2 };
+}
+
 /** True for a placement that maps layer pixels 1:1 onto whole canvas pixels. */
 function isExact(t: Transform, w: number, h: number): boolean {
   const ox = t.x - w / 2;
@@ -836,7 +845,9 @@ export class Renderer {
     // Groups are already in canvas space; image and text layers are placed by their transform.
     const t: Transform =
       layer.kind !== "group"
-        ? layer.transform
+        ? layer.kind === "text"
+          ? onPixelGrid(layer.transform, rendered.width, rendered.height)
+          : layer.transform
         : { x: canvas.width / 2, y: canvas.height / 2, scaleX: 1, scaleY: 1, rotation: 0 };
     const m = canvasToLayer(t, rendered.width, rendered.height);
     const exact = isExact(t, rendered.width, rendered.height);

@@ -14,6 +14,7 @@ import type { Layer, TextLayer } from "../doc/document";
 import { apply, compose, cropOutput, type Affine, type Point } from "../doc/geometry";
 import { docStore, useDocument } from "../doc/store";
 import { canvasToLayer } from "../render/Renderer";
+import { invert } from "../doc/transform";
 import { defineTool } from "./types";
 
 /**
@@ -25,12 +26,6 @@ import { defineTool } from "./types";
  * and a transparent textarea laid exactly over it supplies the caret, selection and
  * keyboard input.
  */
-
-function invert(m: Affine): Affine {
-  const [a, b, c, d, e, f] = m;
-  const det = a * d - b * c;
-  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
-}
 
 /** Output (what the canvas shows) → canvas pixels, and back. */
 function outputToCanvas(): Affine | null {
@@ -84,6 +79,13 @@ export function caretAt(L: TextLayout, q: Point): number {
     }
   });
   return best;
+}
+
+/** Switch to the text tool and edit `layer`, with the caret nearest canvas point `p` (e.g. the move tool's double click). */
+export function editTextAt(layer: TextLayer, p: Point) {
+  editor.activeTool.set("text");
+  const L = layoutText(layer);
+  beginEditing(layer.id, caretAt(L, toRaster(layer, L, p)));
 }
 
 // ── Overlay: the textarea over the text being edited ───────────────────────

@@ -1,16 +1,20 @@
 import { setTextProps, type Document } from "../doc/document";
-import type { Affine, Point } from "../doc/geometry";
+import type { Point } from "../doc/geometry";
 import {
   allLayers,
   findLayer,
   pixelSourceId,
   type GroupLayer,
   type TextFill,
+  type TextLayer,
   type TextStyle,
   type Transform,
 } from "../doc/layers";
 import type { Renderer } from "../render/Renderer";
 import { canvasFamily, canvasFontStatus } from "./fonts";
+import { handlePoint, layerToCanvas, provideTextSize, scaleTransform, type ScaleHandle } from "../doc/transform";
+
+export { layerToCanvas };
 
 /**
  * Text layers as pixels. A text layer is laid out and drawn with a Canvas 2D
@@ -291,20 +295,33 @@ export function textRasterSize(style: TextStyle): { width: number; height: numbe
   const { width, height } = layoutText(style);
   return { width, height };
 }
+// The move tool's boxes and hit-testing (src/doc/transform.ts) use this size.
+provideTextSize(textRasterSize);
+
+/**
+ * Scale a text layer from the move tool's handle `handle` (dragged to canvas point
+ * `p`) by changing its font size rather than its transform's scale, so the text is
+ * drawn afresh and stays sharp. Text always scales proportionally: corners keep
+ * the opposite corner fixed, edges keep the opposite edge fixed and grow about the
+ * centre line. `start` is the layer when the drag began.
+ */
+export function scaleTextLayer(doc: Document, start: TextLayer, handle: ScaleHandle, p: Point): Document {
+  const before = layoutText(start);
+  const t = start.transform;
+  const corner = !!handle.hx && !!handle.hy;
+  const scaled = scaleTransform(t, before.width, before.height, handle, p, !corner);
+  const k = Math.abs(scaled.scaleX / (t.scaleX || 1));
+  const fontSize = Math.max(1, Math.round(start.fontSize * k * 10) / 10);
+  const after = layoutText({ ...start, fontSize });
+  // Keep the opposite handle where it was.
+  const opposite = { hx: -handle.hx, hy: -handle.hy } as ScaleHandle;
+  const fixed = handlePoint(t, before.width, before.height, opposite);
+  const offset = handlePoint({ ...t, x: 0, y: 0 }, after.width, after.height, opposite);
+  const next = snap({ ...t, x: fixed.x - offset.x, y: fixed.y - offset.y }, after);
+  return setTextProps(doc, start.id, { fontSize }, next);
+}
 
 // ── Placement ────────────────────────────────────────────────────────────────
-
-/** Layer (raster) pixel → canvas pixel, for a raster of size w × h. */
-export function layerToCanvas(t: Transform, w: number, h: number): Affine {
-  const r = (t.rotation * Math.PI) / 180;
-  const cos = Math.cos(r);
-  const sin = Math.sin(r);
-  const a = cos * t.scaleX;
-  const b = sin * t.scaleX;
-  const c = -sin * t.scaleY;
-  const d = cos * t.scaleY;
-  return [a, b, c, d, t.x - (a * w) / 2 - (c * h) / 2, t.y - (b * w) / 2 - (d * h) / 2];
-}
 
 /**
  * The transform that puts raster point `to` (in a w2 × h2 raster) where raster

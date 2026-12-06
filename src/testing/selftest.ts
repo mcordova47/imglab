@@ -28,6 +28,7 @@ import { decodeImage, fileName, log, readFile, writeImage } from "../io/files";
 import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer, RGBAImage } from "../render/Renderer";
 import { moveToolSteps } from "./moveSelftest";
+import { textMoveSteps } from "./textMoveSelftest";
 import { textSession } from "../app/textEditing";
 import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
 import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
@@ -297,6 +298,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
 
   // The move tool's steps and the round trip each start their own document.
   if (!(await moveToolSteps(renderer, input, output))) return false;
+  if (!(await textMoveSteps(renderer, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
   return true;
@@ -411,7 +413,8 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
 async function eyedropperHover(renderer: Renderer): Promise<boolean> {
   const frames = (n: number) =>
     new Promise<void>((done) => {
-      const step = (k: number) => (k ? requestAnimationFrame(() => step(k - 1)) : done());
+      // A frame, or 100 ms if frames are paused (WebKit stops them while the window is hidden).
+      const step = (k: number) => (k ? void nextFrame().then(() => step(k - 1)) : done());
       step(n);
     });
   editor.activeTool.set("eyedropper");
@@ -536,7 +539,12 @@ async function checkFonts(renderer: Renderer, output: string): Promise<boolean> 
   return true;
 }
 
-const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+/** The next frame, or 100 ms if frames are paused (WebKit stops them while the window is hidden). */
+const nextFrame = () =>
+  new Promise((r) => {
+    requestAnimationFrame(() => r(null));
+    setTimeout(() => r(null), 100);
+  });
 
 /**
  * Text layers on the 3000×3000 cover: pixels land where the layer is, tracking
