@@ -165,6 +165,8 @@ class Editor {
   }
 
   async exportImage() {
+    // Exporting mid-crop: apply the crop tool's draft first (leaving a tool applies it).
+    if (this.geometryPreview.get()) this.activeTool.set("hand");
     const renderer = this.renderer.get();
     const image = docStore.get().image;
     if (!renderer || !image) return;
