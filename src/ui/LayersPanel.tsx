@@ -10,7 +10,7 @@ import {
   type Layer,
 } from "../doc/document";
 import { docStore, useDocument } from "../doc/store";
-import { BLEND_MODES } from "../render/blendModes";
+import { BLEND_GROUPS, BLEND_MODES } from "../render/blendModes";
 
 /** A row of the panel: the tree flattened top-first, with nesting depth. */
 interface Row {
@@ -284,11 +284,20 @@ function LayerProps({ layer }: { layer: Layer }) {
           value={layer.blend}
           onChange={(e) => docStore.update((d) => setLayerProps(d, layer.id, { blend: e.target.value }))}
         >
-          {BLEND_MODES.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
+          {BLEND_GROUPS.map((g) => {
+            const options = BLEND_MODES.filter((m) => m.group === g.id).map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ));
+            return g.label ? (
+              <optgroup key={g.id} label={g.label}>
+                {options}
+              </optgroup>
+            ) : (
+              options
+            );
+          })}
         </select>
       </label>
     </div>
