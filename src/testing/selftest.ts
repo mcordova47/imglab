@@ -3,6 +3,7 @@ import {
   allLayers,
   deleteLayers,
   documentFromImage,
+  duplicateLayers,
   findLayer,
   groupLayers,
   imageLayer,
@@ -12,6 +13,7 @@ import {
   setLayerProps,
   setParam,
   setStraighten,
+  translateLayers,
   type ImageLayer,
 } from "../doc/document";
 import { editor } from "../app/editor";
@@ -22,6 +24,7 @@ import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, readFile, writeImage } from "../io/files";
 import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer } from "../render/Renderer";
+import { moveToolSteps } from "./moveSelftest";
 
 /**
  * Scripted end-to-end check on a real photo:
@@ -283,6 +286,8 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   }
   if (!(await eyedropperHover(renderer))) return false;
 
+  // The move tool's steps and the round trip each start their own document.
+  if (!(await moveToolSteps(renderer, input, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
   return true;
@@ -306,6 +311,11 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
   const { doc: grouped, groupId } = groupLayers(docStore.get(), [top.id]);
   docStore.update(() => grouped);
   docStore.update((d) => setParam(d, opUid(groupId!, "contrast"), "amount", 30));
+  // A duplicate (⌘J) shares its original's source, so the file stores those bytes once.
+  docStore.update((d) => {
+    const { doc, ids } = duplicateLayers(d, [top.id]);
+    return translateLayers(setLayerProps(doc, ids[0], { opacity: 0.4 }), ids, 0, d.canvas!.height * 0.1);
+  });
   docStore.update((d) => setParam(d, opUid(ROOT_ID, "curves"), "curves", {
     ...IDENTITY_CURVES,
     master: [{ x: 0, y: 0.05 }, { x: 0.5, y: 0.55 }, { x: 1, y: 1 }],

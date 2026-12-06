@@ -9,6 +9,8 @@ import {
   type ImageLayer,
   type ImageRef,
 } from "../doc/document";
+import { duplicateLayers, findLayer, setLayerProps, setTransform, translateLayers } from "../doc/document";
+import { flipTransform } from "../doc/transform";
 import { BLEND_MODES } from "../render/blendModes";
 import type { Renderer } from "../render/Renderer";
 
@@ -136,6 +138,18 @@ export function compositeCases(
       const layer = { ...imageLayer(ref, doc.canvas!), blend: mode.id };
       cases.push({ name: `blend-${mode.id}`, doc: addLayer(doc, layer), blend: mode.id, gradient });
     }
+  }
+
+  // Move tool edits: the stripes rotated and scaled, then duplicated, moved down,
+  // faded and flipped horizontally (the "echo").
+  {
+    const { doc, layer } = over(base());
+    const placed = setTransform(doc, layer.id, { x: 70, y: 40, scaleX: 0.8, scaleY: 0.8, rotation: 20 });
+    const { doc: dup, ids } = duplicateLayers(placed, [layer.id]);
+    const echoed = setLayerProps(translateLayers(dup, ids, 10, 40), ids[0], { opacity: 0.5 });
+    const copy = findLayer(echoed.root, ids[0]) as ImageLayer;
+    const flipped = setTransform(echoed, ids[0], flipTransform(copy.transform, "horizontal"));
+    cases.push({ name: "layers-duplicate-flip", doc: flipped });
   }
 
   return cases;

@@ -9,13 +9,17 @@ import {
   type Layer,
 } from "../doc/document";
 import {
+  apply,
   cropOutput,
   frameOf,
   frameOutput,
   straightenedBounds,
   type Geometry,
+  type OutputTransform,
+  type Point,
   type Rect,
 } from "../doc/geometry";
+import { invert } from "../doc/transform";
 import { docStore } from "../doc/store";
 import {
   askSaveChanges,
@@ -140,9 +144,7 @@ class Editor {
     if (!renderer || !canvas) return;
     const { width, height } = canvas;
     const preview = this.geometryPreview.get();
-    const output = preview
-      ? frameOutput(preview, width, height)
-      : cropOutput(docStore.get().geometry, width, height);
+    const output = this.currentOutput()!;
     renderer.setOutput(output);
     this.fitRect = preview
       ? straightenedBounds(frameOf(preview, width, height))
@@ -177,6 +179,39 @@ class Editor {
       x: (clientX - rect.left - rect.width / 2) / zoom + cx,
       y: (clientY - rect.top - rect.height / 2) / zoom + cy,
     };
+  }
+
+  /** What the canvas shows: the document's crop, or the crop tool's whole-image preview. */
+  currentOutput(): OutputTransform | null {
+    const canvas = docStore.get().canvas;
+    if (!canvas) return null;
+    const preview = this.geometryPreview.get();
+    return preview
+      ? frameOutput(preview, canvas.width, canvas.height)
+      : cropOutput(docStore.get().geometry, canvas.width, canvas.height);
+  }
+
+  /** A pointer position (client coordinates) in canvas pixels, where layer transforms live. */
+  clientToCanvas(clientX: number, clientY: number): Point {
+    const output = this.currentOutput();
+    const p = this.clientToImage(clientX, clientY);
+    return output ? apply(output.toSource, p) : p;
+  }
+
+  /** A canvas pixel position in CSS pixels from the top-left of the canvas element (for overlays). */
+  canvasToView(p: Point): Point {
+    const output = this.currentOutput();
+    const o = output ? apply(invert(output.toSource), p) : p;
+    const { zoom, cx, cy } = this.view.get();
+    // The same (fractional) size clientToImage uses, so the two are exact inverses.
+    const size = this.canvas?.getBoundingClientRect() ?? this.canvasSize();
+    return { x: size.width / 2 + (o.x - cx) * zoom, y: size.height / 2 + (o.y - cy) * zoom };
+  }
+
+  /** A direction on screen (e.g. an arrow-key nudge) as a canvas-pixel offset of the same length. */
+  screenToCanvasVector(dx: number, dy: number): Point {
+    const m = this.currentOutput()?.toSource;
+    return m ? { x: m[0] * dx + m[2] * dy, y: m[1] * dx + m[3] * dy } : { x: dx, y: dy };
   }
 
   /** The selected layers that still exist. */
