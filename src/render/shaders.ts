@@ -23,6 +23,7 @@ const OP_PRELUDE = /* wgsl */ `
 @group(0) @binding(3) var curve_lut: texture_2d<f32>;
 ${COLOR_FNS}
 fn size() -> vec2i { return vec2i(textureDimensions(src)); }
+fn out_size() -> vec2i { return vec2i(textureDimensions(dst)); }
 fn load(px: vec2i) -> vec4f { return textureLoad(src, clamp(px, vec2i(0), size() - 1), 0); }
 // The four curves at x (clamped to 0..1), interpolating linearly between LUT entries.
 fn curve_lookup(x: f32) -> vec4f {
@@ -45,16 +46,17 @@ const OP_MAIN = /* wgsl */ `
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let px = vec2i(id.xy);
-  if (any(px >= size())) { return; }
+  if (any(px >= out_size())) { return; }
   textureStore(dst, px, apply(px));
 }
 `;
 
-export function opShader(def: OpDef): string {
+/** One pass's full shader: prelude, numeric param accessors, the pass's `apply`, main. */
+export function opShader(def: OpDef, wgsl: string = def.wgsl!): string {
   const accessors = numberParams(def)
     .map((p, i) => `fn p_${p.key}() -> f32 { return P[${i >> 2}][${i & 3}]; }`)
     .join("\n");
-  return `${OP_PRELUDE}\n${accessors}\n${def.wgsl}\n${OP_MAIN}`;
+  return `${OP_PRELUDE}\n${accessors}\n${wgsl}\n${OP_MAIN}`;
 }
 
 /** sRGB-encoded 8-bit source → linear f16 working texture. */

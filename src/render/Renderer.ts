@@ -1,7 +1,7 @@
 import type { OpInstance } from "../doc/document";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
-import { isCurveParam, MAX_PARAMS, numberParams } from "../ops/types";
+import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
 import { DISPLAY_SHADER, ENCODE_SHADER, IMPORT_SHADER, MIP_SHADER, opShader } from "./shaders";
 
 /** What part of the image is on screen. `zoom` is CSS pixels per image pixel. */
@@ -60,7 +60,13 @@ export class Renderer {
   private frameRequested = false;
 
   private readonly opLayout: GPUBindGroupLayout;
-  private readonly opPipelines = new Map<string, GPUComputePipeline>();
+  /** One pipeline per pass of each op. */
+  private readonly opPipelines = new Map<string, GPUComputePipeline[]>();
+  /** Reduced-size textures for scaled passes of multi-pass ops, two per size. */
+  private scratch = new Map<string, [GPUTexture, GPUTexture]>();
+  private scratchViews = new WeakMap<GPUTexture, GPUTextureView>();
+  /** Op passes dispatched by the latest evaluation (for the self-test). */
+  lastOpPasses = 0;
   private readonly importPipeline: GPUComputePipeline;
   private readonly encodePipeline: GPUComputePipeline;
   private readonly mipPipeline: GPURenderPipeline;
@@ -119,7 +125,12 @@ export class Renderer {
       });
 
     for (const def of opRegistry.values()) {
-      this.opPipelines.set(def.id, compute(`op:${def.id}`, opShader(def), opPipelineLayout));
+      this.opPipelines.set(
+        def.id,
+        opPasses(def).map((pass, i) =>
+          compute(`op:${def.id}:${i}`, opShader(def, pass.wgsl), opPipelineLayout),
+        ),
+      );
     }
     this.importPipeline = compute("import", IMPORT_SHADER, opPipelineLayout);
     this.encodePipeline = compute("encode", ENCODE_SHADER, "auto");
@@ -177,6 +188,7 @@ export class Renderer {
     }
     this.source?.destroy();
     this.work?.forEach((w) => w.texture.destroy());
+    this.releaseScratch(new Set());
 
     this.source = this.device.createTexture({
       label: "source",
@@ -365,17 +377,81 @@ export class Renderer {
       width,
       height,
     );
+    const usedScratch = new Set<string>();
+    this.lastOpPasses = 0;
     for (const op of this.ops) {
       if (!op.enabled) continue;
-      const pipeline = this.opPipelines.get(op.opId);
-      if (!pipeline) continue;
+      const pipelines = this.opPipelines.get(op.opId);
+      if (!pipelines) continue;
+      const def = getOp(op.opId);
+      // Ops at their defaults leave the image unchanged (a rule of the op contract),
+      // so skip them: the sidebar always holds every adjustment, mostly untouched.
+      if (def.params.every((p) => paramEquals(op.params[p.key] ?? p.default, p.default))) continue;
+      const params = this.paramBuffer(op);
       const lut = this.curveLut(op);
-      this.dispatch(encoder, pipeline, cur.level0, this.paramBuffer(op), next.level0, width, height, lut);
-      [cur, next] = [next, cur];
+      const passes = opPasses(def);
+      // Each pass reads the previous one's output. Full-size passes ping-pong between
+      // the two work textures (the op's input is no longer needed after the first
+      // pass); scaled passes use a pair of scratch textures of their size.
+      let input = cur.level0;
+      const active = passes.flatMap((pass, i) => (pass.skip?.(op.params) ? [] : [i]));
+      active.forEach((i, n) => {
+        const pass = passes[i];
+        const last = n === active.length - 1;
+        const scale = last ? 1 : Math.max(1, Math.round(pass.scale?.(op.params) ?? 1));
+        let output: GPUTextureView;
+        let w = width;
+        let h = height;
+        if (scale === 1) {
+          output = input === cur.level0 ? next.level0 : cur.level0;
+        } else {
+          w = Math.ceil(width / scale);
+          h = Math.ceil(height / scale);
+          const pair = this.scratchPair(w, h);
+          usedScratch.add(`${w}x${h}`);
+          output = input === pair[0] ? pair[1] : pair[0];
+        }
+        this.dispatch(encoder, pipelines[i], input, params, output, w, h, lut);
+        this.lastOpPasses++;
+        input = output;
+      });
+      if (input === next.level0) [cur, next] = [next, cur];
     }
+    this.releaseScratch(usedScratch);
     this.generateMips(encoder, cur);
     this.result = cur;
     this.chainDirty = false;
+  }
+
+  private scratchPair(width: number, height: number): [GPUTextureView, GPUTextureView] {
+    const key = `${width}x${height}`;
+    let pair = this.scratch.get(key);
+    if (!pair) {
+      const make = (label: string) =>
+        this.device.createTexture({
+          label: `scratch ${key} ${label}`,
+          size: [width, height],
+          format: WORK_FORMAT,
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        });
+      pair = [make("A"), make("B")];
+      this.scratch.set(key, pair);
+    }
+    const view = (t: GPUTexture) => {
+      let v = this.scratchViews.get(t);
+      if (!v) this.scratchViews.set(t, (v = t.createView()));
+      return v;
+    };
+    return [view(pair[0]), view(pair[1])];
+  }
+
+  /** Free scratch textures that the latest evaluation didn't use (GPU work in flight finishes first). */
+  private releaseScratch(keep: Set<string>) {
+    for (const [key, pair] of this.scratch) {
+      if (keep.has(key)) continue;
+      pair.forEach((t) => t.destroy());
+      this.scratch.delete(key);
+    }
   }
 
   private generateMips(encoder: GPUCommandEncoder, work: WorkTexture) {
