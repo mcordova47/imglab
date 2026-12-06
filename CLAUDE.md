@@ -5,6 +5,7 @@ A Mac image editor (a personal replacement for the parts of Affinity I use) buil
 ## Commands
 
 - `npm run tauri dev`: run the app (hot-reloads the UI, rebuilds Rust on change)
+- `npm run check`: type-check and unit tests together (run this, not just one of them)
 - `npx tsc --noEmit`: type-check
 - `npm run test:unit`: unit tests (vitest) for pure logic such as the undo history. Tests sit next to the code as `*.test.ts`.
 - `npm run test:golden`: render every op on a fixed test image and compare with `tests/golden/*.png`. It exits non-zero on failure and writes `<name>.actual.png` next to the reference. A new op's references are written on its first run. **Look at new or changed references before committing them.** After an intentional visual change, run `npm run test:golden:update`.

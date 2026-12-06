@@ -15,7 +15,8 @@
     "pretest:golden:update": "node scripts/check-env.mjs",
     "selftest": "node scripts/dev.mjs",
     "preselftest": "node scripts/check-env.mjs",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "check": "tsc --noEmit && vitest run"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
