@@ -27,6 +27,21 @@ const BACKGROUND = [0.11, 0.11, 0.12, 1];
 /** Above this many device pixels per image pixel, show crisp pixels instead of smoothing. */
 const NEAREST_ABOVE_SCALE = 3;
 
+/** At most this many taps per axis per exported pixel; beyond it, read a smaller mip. */
+const MAX_TAPS = 8;
+
+/**
+ * How to box-filter when shrinking by `factor` (source pixels per output pixel):
+ * enough taps per axis to touch every source pixel in the footprint, from mip 0
+ * unless that would need more than MAX_TAPS.
+ */
+export function downsampleTaps(factor: number, maxLevel: number): { taps: number; level: number } {
+  if (factor <= 1 + 1e-6) return { taps: 1, level: 0 };
+  let level = 0;
+  while (factor / 2 ** level > MAX_TAPS && level < maxLevel) level++;
+  return { taps: Math.min(MAX_TAPS, Math.ceil(factor / 2 ** level - 1e-6)), level };
+}
+
 /** A curve param baked into a lookup texture (see `curve()` in shaders.ts). */
 interface Lut {
   texture: GPUTexture;
@@ -547,10 +562,19 @@ export class Renderer {
 
   // ── Export ────────────────────────────────────────────────────────────────
 
-  /** Render the current document through the output transform as sRGB 8-bit RGBA. */
-  async exportRGBA(): Promise<RGBAImage> {
+  /**
+   * Render the current document through the output transform as sRGB 8-bit RGBA,
+   * optionally resized to `size` (box-filtered when shrinking).
+   */
+  async exportRGBA(size?: { width: number; height: number }): Promise<RGBAImage> {
     if (!this.source) throw new Error("No image to export.");
-    const { width, height, toSource } = this.output;
+    const width = size?.width ?? this.output.width;
+    const height = size?.height ?? this.output.height;
+    // Resizing scales the output grid: one new pixel covers sx × sy output pixels.
+    const sx = this.output.width / width;
+    const sy = this.output.height / height;
+    const [a, b, c, d, e, f] = this.output.toSource;
+    const toSource = [a * sx, b * sx, c * sy, d * sy, e, f];
     const encoder = this.device.createCommandEncoder();
     if (this.chainDirty || !this.result) this.encodeChain(encoder);
     const result = this.result!;
@@ -558,7 +582,11 @@ export class Renderer {
       size: 8 * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.device.queue.writeBuffer(params, 0, new Float32Array([...toSource, 0, 0]));
+    const { taps, level } = downsampleTaps(
+      Math.max(Math.hypot(toSource[0], toSource[1]), Math.hypot(toSource[2], toSource[3])),
+      result.levels.length - 1,
+    );
+    this.device.queue.writeBuffer(params, 0, new Float32Array([...toSource, taps, level]));
 
     const out = this.device.createTexture({
       size: [width, height],
@@ -572,7 +600,7 @@ export class Renderer {
       this.device.createBindGroup({
         layout: this.outputPipeline.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: result.level0 },
+          { binding: 0, resource: result.all },
           { binding: 1, resource: out.createView() },
           { binding: 2, resource: { buffer: params } },
         ],

@@ -19,6 +19,7 @@ import {
 import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
+import { exportSize, saveExportChoice, type ExportSizeChoice } from "./exportSize";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -40,6 +41,8 @@ class Editor {
    * document's cropped result.
    */
   readonly geometryPreview = new Observable<Geometry | null>(null);
+  /** True while the export size popover is open. */
+  readonly exportPrompt = new Observable(false);
 
   private canvas: HTMLCanvasElement | null = null;
   /** What Fit frames, in output coordinates, and what it was last fitted for. */
@@ -164,18 +167,28 @@ class Editor {
     if (path) await this.openPath(path);
   }
 
-  async exportImage() {
+  /** Start an export: asks for the output size first (see ExportPopover). */
+  exportImage() {
     // Exporting mid-crop: apply the crop tool's draft first (leaving a tool applies it).
     if (this.geometryPreview.get()) this.activeTool.set("hand");
+    if (this.renderer.get() && docStore.get().image) this.exportPrompt.set(true);
+  }
+
+  /** Export at the chosen size, after asking where to save. */
+  async exportWithSize(choice: ExportSizeChoice) {
+    this.exportPrompt.set(false);
+    saveExportChoice(choice);
     const renderer = this.renderer.get();
     const image = docStore.get().image;
-    if (!renderer || !image) return;
+    const output = renderer?.outputSize;
+    if (!renderer || !image || !output) return;
     const path = await pickExportPath(image.name);
     if (!path) return;
+    const size = exportSize(choice, output);
     this.status.set("Exporting…");
     try {
-      await writeImage(path, await renderer.exportRGBA());
-      this.status.set(`Exported ${fileName(path)}`);
+      await writeImage(path, await renderer.exportRGBA(size));
+      this.status.set(`Exported ${fileName(path)} (${size.width}×${size.height})`);
     } catch (e) {
       this.status.set(`Export failed: ${e}`);
     }
