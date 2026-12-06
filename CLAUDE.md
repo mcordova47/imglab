@@ -9,11 +9,11 @@ A Mac image editor (a personal replacement for the parts of Affinity I use) buil
 - `npm run test:golden`: render every op on a fixed test image and compare with `tests/golden/*.png`. It exits non-zero on failure and writes `<name>.actual.png` next to the reference. A new op's references are written on its first run. **Look at new or changed references before committing them.** After an intentional visual change, run `npm run test:golden:update`.
 - Self-test on a real photo (load, simulated slider drag, export, timings):
   ```
-  IMGLAB_SELFTEST_IN=/path/photo.heic IMGLAB_SELFTEST_OUT=/path/out.jpg npm run tauri dev 2>&1 | grep '\[imglab\]'
+  IMGLAB_SELFTEST_IN=/path/photo.heic IMGLAB_SELFTEST_OUT=/path/out.jpg npm run selftest 2>&1 | grep '\[imglab\]'
   ```
   Run it after renderer changes, and look at the output image.
 
-Tests run inside the real app because they need the GPU. A window briefly opens and closes.
+Tests run inside the real app because they need the GPU. A window briefly opens and closes. Test scripts launch through [scripts/dev.mjs](scripts/dev.mjs), which picks a free port, so several worktrees can run tests at once. To run the app from a worktree, use `node scripts/dev.mjs` instead of `npm run tauri dev`.
 
 ## Where things go (extension points)
 
