@@ -95,17 +95,19 @@ describe("CPU blend reference (W3C formulas)", () => {
     const steps = [0, 1e-6, 0.1, 0.25, 0.5, 0.75, 0.9, 1 - 1e-6, 1];
     const colours: RGB[] = [];
     for (const r of steps) for (const g of [0, 0.5, 1]) for (const b of [0, 0.3, 1]) colours.push([r, g, b]);
+    // Collected in plain loops with one expect at the end: ~1M expect calls are too slow for CI.
+    const bad: string[] = [];
     for (const mode of REFERENCE_MODE_IDS) {
       for (const b of colours) {
         for (const s of colours) {
-          for (const v of blendRef(mode, b, s)) {
-            expect(Number.isFinite(v), `${mode}(${b}, ${s})`).toBe(true);
-            expect(v).toBeGreaterThanOrEqual(-1e-9);
-            expect(v).toBeLessThanOrEqual(1 + 1e-9);
+          const out = blendRef(mode, b, s);
+          if (out.some((v) => !Number.isFinite(v) || v < -1e-9 || v > 1 + 1e-9)) {
+            bad.push(`${mode}(${b}; ${s}) = ${out}`);
           }
         }
       }
     }
+    expect(bad.slice(0, 10)).toEqual([]);
   });
 
   it("composites with straight alpha (W3C source-over)", () => {
