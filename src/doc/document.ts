@@ -25,6 +25,8 @@ import {
   type GroupLayer,
   type ImageRef,
   type Layer,
+  type TextStyle,
+  TEXT_STYLE_KEYS,
 } from "./layers";
 import { allLayers, newUid, type Transform } from "./layers";
 import { hasTransform } from "./transform";
@@ -112,6 +114,25 @@ export function setLayerProps(doc: Document, id: string, props: LayerProps): Doc
 }
 
 // ── Structure ─────────────────────────────────────────────────────────────────
+
+/**
+ * Change a text layer's style, and optionally its placement in the same edit (so
+ * the text can stay anchored while its raster changes size; see
+ * src/app/textRaster.ts). Returns `doc` unchanged if nothing differs.
+ */
+export function setTextProps(doc: Document, id: string, props: Partial<TextStyle>, transform?: Transform): Document {
+  const layer = findLayer(doc.root, id);
+  if (layer?.kind !== "text") return doc;
+  const styleChanged = TEXT_STYLE_KEYS.some(
+    (k) => k in props && JSON.stringify(props[k]) !== JSON.stringify(layer[k]),
+  );
+  const moved = !!transform && JSON.stringify(transform) !== JSON.stringify(layer.transform);
+  if (!styleChanged && !moved) return doc;
+  return withRoot(
+    doc,
+    updateLayer(doc.root, id, (l) => ({ ...l, ...props, ...(moved ? { transform } : {}) }) as Layer),
+  );
+}
 
 /** Add a layer at the top of group `parentId` (default: the whole image). */
 export function addLayer(doc: Document, layer: Layer, parentId = ROOT_ID): Document {

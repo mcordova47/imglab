@@ -242,6 +242,37 @@ async fn golden_compare(request: ipc::Request<'_>) -> Result<GoldenResult, Strin
     })
 }
 
+/// Installed font families, sorted and deduplicated, without hidden system
+/// families (names starting with "."). The webview draws text by family name.
+#[tauri::command]
+async fn font_families() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(list_font_families)
+        .await
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn list_font_families() -> Vec<String> {
+    use objc2_core_foundation::CFString;
+    use objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames;
+    // SAFETY: Core Text documents the result as an array of CFStrings.
+    let names = unsafe { CTFontManagerCopyAvailableFontFamilyNames() };
+    let names = unsafe { names.cast_unchecked::<CFString>() };
+    let mut out: Vec<String> = names
+        .iter()
+        .map(|n| n.to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out.dedup();
+    out
+}
+
+#[cfg(not(target_os = "macos"))]
+fn list_font_families() -> Vec<String> {
+    Vec::new()
+}
+
 #[tauri::command]
 fn quit(app: AppHandle, code: Option<i32>) {
     app.exit(code.unwrap_or(0));
@@ -288,6 +319,7 @@ pub fn run() {
             log,
             test_config,
             golden_compare,
+            font_families,
             quit
         ])
         .run(tauri::generate_context!())

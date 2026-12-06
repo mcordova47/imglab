@@ -45,6 +45,7 @@ import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
 import { exportSize, saveExportChoice, type ExportSizeChoice } from "./exportSize";
+import { syncTextRasters } from "./textRaster";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -99,6 +100,7 @@ class Editor {
       );
       const sync = () => {
         const doc = docStore.get();
+        syncTextRasters(r, doc.root);
         r.setScene({ canvas: doc.canvas, root: doc.root });
         this.syncOutput();
       };

@@ -1457,6 +1457,8 @@ name = "imglab"
 version = "0.1.0"
 dependencies = [
  "image",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "percent-encoding",
  "serde",
  "serde_json",

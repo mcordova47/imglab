@@ -1,5 +1,5 @@
 import { identityOutput, type Affine, type OutputTransform } from "../doc/geometry";
-import type { GroupLayer, ImageLayer, Layer, OpInstance, Transform } from "../doc/layers";
+import { pixelSourceId, type GroupLayer, type ImageLayer, type Layer, type OpInstance, type PlacedLayer, type Transform } from "../doc/layers";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
@@ -351,6 +351,24 @@ export class Renderer {
     this.schedule();
   }
 
+  /**
+   * Free one source (e.g. a text raster no layer uses any more), and forget layer
+   * results made from it, so re-adding the same id later can't reuse a stale view.
+   */
+  removeSource(id: string) {
+    const s = this.sources.get(id);
+    if (!s) return;
+    s.texture.destroy();
+    this.sources.delete(id);
+    for (const [layerId, c] of this.layerCache) {
+      if (c.sourceId !== id) continue;
+      c.result?.texture.destroy();
+      this.layerCache.delete(layerId);
+    }
+    this.chainDirty = true;
+    this.schedule();
+  }
+
   /** Forget every source and cached result (e.g. before opening a new document). */
   clearSources() {
     for (const s of this.sources.values()) s.texture.destroy();
@@ -679,16 +697,17 @@ export class Renderer {
     }
   }
 
-  /** An image layer: its source, with its ops applied (cached). */
-  private renderImage(encoder: GPUCommandEncoder, layer: ImageLayer): Rendered | null {
-    const source = this.sources.get(layer.source.id);
+  /** An image or text layer: its pixels (source or text raster), with its ops applied (cached). */
+  private renderImage(encoder: GPUCommandEncoder, layer: PlacedLayer): Rendered | null {
+    const sourceId = pixelSourceId(layer);
+    const source = this.sources.get(sourceId);
     if (!source) return null;
     const ops = this.activeOps(layer.ops);
     const cached = this.layerCache.get(layer.id);
     if (
       cached &&
       cached.ops === layer.ops &&
-      cached.sourceId === layer.source.id &&
+      cached.sourceId === sourceId &&
       cached.epoch === this.epoch &&
       cached.showOriginal === this.showOriginal
     ) {
@@ -716,7 +735,7 @@ export class Renderer {
     }
     this.layerCache.set(layer.id, {
       ops: layer.ops,
-      sourceId: layer.source.id,
+      sourceId,
       epoch: this.epoch,
       showOriginal: this.showOriginal,
       result,
@@ -727,7 +746,7 @@ export class Renderer {
 
   /** A child as a parent sees it, or null if it draws nothing. */
   private renderLayer(encoder: GPUCommandEncoder, layer: Layer, isRoot = false): Rendered | null {
-    return layer.kind === "image" ? this.renderImage(encoder, layer) : this.renderGroup(encoder, layer, isRoot);
+    return layer.kind === "group" ? this.renderGroup(encoder, layer, isRoot) : this.renderImage(encoder, layer);
   }
 
   /** A child image layer that exactly fills the canvas, 1:1, fully opaque in effect. */
@@ -814,9 +833,9 @@ export class Renderer {
     dst: GPUTextureView,
   ) {
     const canvas = this.scene.canvas!;
-    // Groups are already in canvas space; image layers are placed by their transform.
+    // Groups are already in canvas space; image and text layers are placed by their transform.
     const t: Transform =
-      layer.kind === "image"
+      layer.kind !== "group"
         ? layer.transform
         : { x: canvas.width / 2, y: canvas.height / 2, scaleX: 1, scaleY: 1, rotation: 0 };
     const m = canvasToLayer(t, rendered.width, rendered.height);

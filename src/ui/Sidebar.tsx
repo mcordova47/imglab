@@ -1,4 +1,4 @@
-import { resetOps, setParam, type Layer, type OpInstance } from "../doc/document";
+import { layerLabel, resetOps, setParam, type Layer, type OpInstance } from "../doc/document";
 import { docStore } from "../doc/store";
 import { getOp } from "../ops/registry";
 import type { CurvesValue } from "../ops/spline";
@@ -68,7 +68,7 @@ export function Adjustments({ layer, disabled }: { layer: Layer | null; disabled
     <section className={`adjustments ${disabled || !layer ? "disabled" : ""}`}>
       <div className="sidebar-header">
         <h2>
-          Adjustments{layer && <span className="for-layer"> · {layer.name}</span>}
+          Adjustments{layer && <span className="for-layer"> · {layerLabel(layer)}</span>}
         </h2>
         {layer && (
           <button className="link" onClick={() => docStore.update((d) => resetOps(d, layer.id))}>

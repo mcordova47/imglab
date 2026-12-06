@@ -3,6 +3,7 @@ import { editor } from "../app/editor";
 import { useObservable } from "../app/observable";
 import {
   findParent,
+  layerLabel,
   moveLayer,
   ROOT_ID,
   setLayerProps,
@@ -175,17 +176,19 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
                   <Chevron open={!collapsed.has(layer.id)} />
                 </button>
               ) : (
-                <span className="layer-twisty" />
+                <span className={`layer-twisty ${layer.kind === "text" ? "layer-kind-text" : ""}`}>
+                  {layer.kind === "text" ? "T" : null}
+                </span>
               )}
               {renaming === layer.id ? (
                 <input
                   className="layer-rename"
                   autoFocus
-                  defaultValue={layer.name}
+                  defaultValue={layerLabel(layer)}
                   onPointerDown={(e) => e.stopPropagation()}
                   onBlur={(e) => {
                     const name = e.target.value.trim();
-                    if (name) docStore.update((d) => setLayerProps(d, layer.id, { name }));
+                    if (name && name !== layerLabel(layer)) docStore.update((d) => setLayerProps(d, layer.id, { name }));
                     setRenaming(null);
                   }}
                   onKeyDown={(e) => {
@@ -195,7 +198,7 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
                   }}
                 />
               ) : (
-                <span className="layer-name">{layer.name}</span>
+                <span className="layer-name">{layerLabel(layer)}</span>
               )}
               {!isRoot && layer.opacity < 1 && <span className="meta">{Math.round(layer.opacity * 100)}%</span>}
               {!isRoot && layer.blend !== "normal" && (

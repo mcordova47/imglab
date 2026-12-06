@@ -1,6 +1,7 @@
 import { documentFromImage, type Document, type OpInstance } from "../doc/document";
 import { identityOutput } from "../doc/geometry";
 import type { Renderer } from "../render/Renderer";
+import { syncTextRasters } from "../app/textRaster";
 
 /**
  * For GPU tests: a one-photo document shown directly on the renderer (bypassing
@@ -25,6 +26,7 @@ export function useOps(renderer: Renderer, ops: OpInstance[]) {
 }
 
 export function useDocument(renderer: Renderer, doc: Document) {
+  syncTextRasters(renderer, doc.root);
   current = doc;
   renderer.setScene({ canvas: doc.canvas, root: doc.root });
   if (doc.canvas) renderer.setOutput(identityOutput(doc.canvas.width, doc.canvas.height));

@@ -61,13 +61,64 @@ export interface ImageLayer extends LayerBase {
   transform: Transform;
 }
 
+export type TextAlign = "left" | "center" | "right";
+
+/** Colours are sRGB hex strings like "#ffffff". */
+export type TextFill =
+  | { kind: "solid"; color: string }
+  /** Two stops across the text's layout box; `angle` in degrees, 0 = left→right, 90 = top→bottom. */
+  | { kind: "gradient"; from: string; to: string; angle: number };
+
+/** Everything that decides a text layer's pixels (see src/app/textRaster.ts). */
+export interface TextStyle {
+  /** Lines separated by "\n". */
+  text: string;
+  fontFamily: string;
+  /** CSS weight, 100–900. */
+  fontWeight: number;
+  italic: boolean;
+  /** In canvas pixels. */
+  fontSize: number;
+  /** Extra space between letters, in thousandths of the font size (as in Affinity). */
+  tracking: number;
+  /** Line spacing as a multiple of the font size. */
+  lineHeight: number;
+  align: TextAlign;
+  fill: TextFill;
+}
+
+/**
+ * Text, rasterized at canvas resolution. `transform` places the raster's centre,
+ * exactly as an image layer's does. `name` is empty unless renamed; the panel then
+ * shows the text itself (see `layerLabel`).
+ */
+export interface TextLayer extends LayerBase, TextStyle {
+  kind: "text";
+  transform: Transform;
+}
+
+/** A layer drawn from pixels placed by a transform. */
+export type PlacedLayer = ImageLayer | TextLayer;
+
 export interface GroupLayer extends LayerBase {
   kind: "group";
   /** Bottom to top (paint order). The layers panel shows them reversed. */
   children: readonly Layer[];
 }
 
-export type Layer = ImageLayer | GroupLayer;
+export type Layer = ImageLayer | TextLayer | GroupLayer;
+
+export const TEXT_STYLE_KEYS = [
+  "text",
+  "fontFamily",
+  "fontWeight",
+  "italic",
+  "fontSize",
+  "tracking",
+  "lineHeight",
+  "align",
+  "fill",
+] as const satisfies readonly (keyof TextStyle)[];
 
 export const ROOT_ID = "root";
 
@@ -146,6 +197,49 @@ export function imageLayer(source: ImageRef, canvas: { width: number; height: nu
 }
 
 // ── Queries ───────────────────────────────────────────────────────────────────
+
+/** A text layer whose raster centre is at (x, y) on the canvas. */
+export function textLayer(style: TextStyle, x: number, y: number): TextLayer {
+  return {
+    ...base(""),
+    ...style,
+    id: newUid("text"),
+    kind: "text",
+    transform: { x, y, scaleX: 1, scaleY: 1, rotation: 0 },
+  };
+}
+
+/** The name the layers panel shows: text layers without a name show their text. */
+export function layerLabel(layer: Layer, max = 24): string {
+  if (layer.kind !== "text" || layer.name) return layer.name;
+  const t = layer.text.replace(/\s+/g, " ").trim();
+  if (!t) return "Text";
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/**
+ * The renderer's id for the pixels a placed layer draws: an image's source, or for
+ * text a key derived from its style, so unchanged text keeps its raster and any
+ * change of style gives a new one.
+ */
+export function pixelSourceId(layer: PlacedLayer): string {
+  if (layer.kind === "image") return layer.source.id;
+  return `text:${hashString(JSON.stringify(TEXT_STYLE_KEYS.map((k) => layer[k])))}`;
+}
+
+/** 53-bit string hash (cyrb53), hex. */
+function hashString(str: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
 
 /** Every layer under (and including) `node`, parents before children. */
 export function allLayers(node: Layer): Layer[] {
