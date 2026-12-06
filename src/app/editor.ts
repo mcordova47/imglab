@@ -18,13 +18,25 @@ import {
 } from "../doc/geometry";
 import { docStore } from "../doc/store";
 import {
-  decodeImage,
+  askSaveChanges,
+  decodeBytes,
   fileName,
+  isProjectPath,
+  loadImage,
   log,
   pickExportPath,
   pickImagePath,
+  pickOpenPath,
+  pickProjectSavePath,
+  readFile,
+  writeFile,
   writeImage,
 } from "../io/files";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { decodeProject, encodeProject } from "../io/project";
+import { reserveUids } from "../doc/layers";
+import { isDirty, markClean, projectName, projectPath } from "./project";
+import { sourceFiles } from "./sources";
 import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
@@ -74,6 +86,7 @@ class Editor {
   /** Called once by the Viewport with its canvas. Resolves to null if WebGPU fails. */
   async attach(canvas: HTMLCanvasElement): Promise<Renderer | null> {
     this.canvas = canvas;
+    this.guardWindowClose();
     try {
       const r = await Renderer.create(canvas);
       r.device.lost.then((info) => this.fatal.set(`The GPU device was lost: ${info.message}`));
@@ -192,20 +205,25 @@ class Editor {
 
   // ── Files ───────────────────────────────────────────────────────────────
 
+  /** Open an image (as a new document) or an .imglab project. Doesn't ask about unsaved changes. */
   async openPath(path: string) {
+    if (isProjectPath(path)) return this.openProject(path);
     const renderer = this.renderer.get();
     if (!renderer) return;
     this.status.set(`Opening ${fileName(path)}…`);
     try {
-      const bitmap = await decodeImage(path);
+      const { bitmap, bytes, mime } = await loadImage(path);
       renderer.clearSources();
+      sourceFiles.clear();
       const id = newUid("src");
       renderer.addSource(id, bitmap);
+      sourceFiles.set(id, { name: fileName(path), bytes, mime });
       const doc = documentFromImage({ id, name: fileName(path), width: bitmap.width, height: bitmap.height });
       bitmap.close();
       // A new document starts a fresh history; opening isn't undoable.
       this.session++;
       docStore.reset(doc);
+      markClean(doc, null);
       this.select([doc.root.children[0].id]);
       this.status.set("");
     } catch (e) {
@@ -229,9 +247,10 @@ class Editor {
     for (const path of rest) {
       this.status.set(`Placing ${fileName(path)}…`);
       try {
-        const bitmap = await decodeImage(path);
+        const { bitmap, bytes, mime } = await loadImage(path);
         const id = newUid("src");
         renderer.addSource(id, bitmap);
+        sourceFiles.set(id, { name: fileName(path), bytes, mime });
         const source = { id, name: fileName(path), width: bitmap.width, height: bitmap.height };
         bitmap.close();
         const anchor = this.focusedLayer().id;
@@ -256,14 +275,118 @@ class Editor {
     const renderer = this.renderer.get();
     if (!renderer) return;
     renderer.clearSources();
+    sourceFiles.clear();
     this.session++;
-    docStore.reset(blankDocument(width, height));
+    const doc = blankDocument(width, height);
+    docStore.reset(doc);
+    markClean(doc, null);
     this.select([ROOT_ID]);
   }
 
+  /** ⌘N: ask about unsaved changes, then ask for the canvas size. */
+  async newDialog() {
+    if (await this.confirmDiscard()) this.newCanvasPrompt.set(true);
+  }
+
+  /** ⌘O: an image or a project. */
   async openDialog() {
-    const path = await pickImagePath();
+    if (!(await this.confirmDiscard())) return;
+    const path = await pickOpenPath();
     if (path) await this.openPath(path);
+  }
+
+  // ── Projects (.imglab, see src/io/project.ts) ─────────────────────────────
+
+  /**
+   * If there are unsaved changes, ask whether to save them. False means stop
+   * (cancelled, or the save didn't happen).
+   */
+  async confirmDiscard(): Promise<boolean> {
+    if (!isDirty()) return true;
+    const answer = await askSaveChanges(projectName(docStore.get()));
+    if (answer === "cancel") return false;
+    return answer === "discard" || (await this.save());
+  }
+
+  /** ⌘S: save in place, or ask where the first time. True if saved. */
+  async save(): Promise<boolean> {
+    const path = projectPath.get();
+    return path ? this.saveTo(path) : this.saveAs();
+  }
+
+  /** ⌘⇧S. True if saved. */
+  async saveAs(): Promise<boolean> {
+    if (!docStore.get().canvas) return false;
+    const path = await pickProjectSavePath(projectName(docStore.get()));
+    return path ? this.saveTo(path) : false;
+  }
+
+  /** Write the current document to `path` without asking anything. True if saved. */
+  async saveTo(path: string): Promise<boolean> {
+    // Saving mid-crop: apply the crop tool's draft first (leaving a tool applies it).
+    if (this.geometryPreview.get()) this.activeTool.set("hand");
+    const doc = docStore.get();
+    if (!doc.canvas) return false;
+    this.status.set(`Saving ${fileName(path)}…`);
+    try {
+      await writeFile(path, encodeProject(doc, sourceFiles));
+      markClean(doc, path);
+      this.status.set(`Saved ${fileName(path)}`);
+      return true;
+    } catch (e) {
+      this.status.set(`Couldn't save ${fileName(path)}: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
+  }
+
+  /**
+   * Ask about unsaved changes before the window closes: the close button, ⌘W, and
+   * ⌘Q (lib.rs turns Quit into a window close). Closing the only window quits.
+   */
+  private guardWindowClose() {
+    let asking = false;
+    getCurrentWindow()
+      .onCloseRequested(async (e) => {
+        if (asking) return e.preventDefault();
+        asking = true;
+        try {
+          if (!(await this.confirmDiscard())) e.preventDefault();
+        } finally {
+          asking = false;
+        }
+      })
+      .catch((err) => log(`Couldn't watch for window close: ${err}`));
+  }
+
+  /** Open an .imglab project, replacing the current document. Doesn't ask about unsaved changes. */
+  async openProject(path: string): Promise<boolean> {
+    const renderer = this.renderer.get();
+    if (!renderer) return false;
+    this.status.set(`Opening ${fileName(path)}…`);
+    try {
+      const { doc, sources } = decodeProject(await readFile(path));
+      // Decode everything before touching the current document, so a failure leaves it as it was.
+      const bitmaps = await Promise.all(
+        [...sources].map(async ([id, f]) => [id, await decodeBytes(f.bytes, f.mime)] as const),
+      );
+      renderer.clearSources();
+      sourceFiles.clear();
+      for (const [id, bitmap] of bitmaps) {
+        renderer.addSource(id, bitmap);
+        bitmap.close();
+        sourceFiles.set(id, sources.get(id)!);
+      }
+      reserveUids(doc);
+      this.session++;
+      docStore.reset(doc);
+      markClean(doc, path);
+      this.select([ROOT_ID]);
+      this.status.set("");
+      return true;
+    } catch (e) {
+      this.status.set(`Couldn't open ${fileName(path)}: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
   }
 
   /** Start an export: asks for the output size first (see ExportPopover). */
@@ -281,7 +404,7 @@ class Editor {
     const doc = docStore.get();
     const output = renderer?.outputSize;
     if (!renderer || !doc.canvas || !output) return;
-    const path = await pickExportPath(doc.name);
+    const path = await pickExportPath(projectName(doc));
     if (!path) return;
     const size = exportSize(choice, output);
     this.status.set("Exporting…");

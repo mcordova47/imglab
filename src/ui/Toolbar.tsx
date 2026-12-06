@@ -1,5 +1,6 @@
 import { editor } from "../app/editor";
 import { useObservable } from "../app/observable";
+import { projectName, projectPath, useDirty } from "../app/project";
 import { commands, isEnabled, runCommand } from "../commands/registry";
 import { outputSize } from "../doc/geometry";
 import { useDocument } from "../doc/store";
@@ -22,6 +23,8 @@ export function Toolbar() {
   const view = useObservable(editor.view);
   const activeTool = useObservable(editor.activeTool);
   const canvas = doc.canvas;
+  const path = useObservable(projectPath);
+  const dirty = useDirty();
   // The output size, live while the crop tool edits its draft.
   const geometry = useObservable(editor.geometryPreview) ?? doc.geometry;
   const size = canvas && outputSize(geometry, canvas.width, canvas.height);
@@ -30,6 +33,7 @@ export function Toolbar() {
     <header className="toolbar">
       <CommandButton id="file.new" />
       <CommandButton id="file.open" />
+      <CommandButton id="file.save" />
       <CommandButton id="file.place" />
       <CommandButton id="file.export" />
       {/* Only show tool buttons once there's a choice to make. */}
@@ -51,7 +55,8 @@ export function Toolbar() {
       {canvas && (
         <>
           <span className="meta">
-            {doc.name} · {size!.width}×{size!.height}
+            {projectName(doc, path)}
+            {dirty && <span title="Unsaved changes"> •</span>} · {size!.width}×{size!.height}
           </span>
           <CommandButton id="view.fit" />
           <CommandButton id="view.actual" />

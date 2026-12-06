@@ -5,7 +5,11 @@ use image::{codecs::jpeg::JpegEncoder, ImageFormat, RgbaImage};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::{fs::File, io::BufWriter};
-use tauri::{ipc, AppHandle};
+use tauri::{
+    ipc,
+    menu::{Menu, MenuItem, MenuItemKind},
+    AppHandle, Manager,
+};
 
 /// Read a file and return its raw bytes (arrives as an ArrayBuffer in JS).
 #[tauri::command]
@@ -15,6 +19,33 @@ async fn read_file(path: String) -> Result<ipc::Response, String> {
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     Ok(ipc::Response::new(bytes))
+}
+
+/// Write the raw request body to x-path (URI-encoded), via a temporary file and a
+/// rename, so a failed save never leaves a half-written project behind.
+#[tauri::command]
+async fn write_file(request: ipc::Request<'_>) -> Result<(), String> {
+    let ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("write_file expects a raw byte body".into());
+    };
+    let path = request
+        .headers()
+        .get("x-path")
+        .ok_or("missing header x-path")?
+        .to_str()
+        .map_err(|e| e.to_string())?;
+    let path = percent_decode_str(path).decode_utf8().map_err(|e| e.to_string())?.into_owned();
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let tmp = format!("{path}.tmp");
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Encode raw RGBA8 pixels (the request body) and write them to disk.
@@ -183,12 +214,43 @@ fn quit(app: AppHandle, code: Option<i32>) {
     app.exit(code.unwrap_or(0));
 }
 
+/// The default menu, except that Quit (⌘Q) closes the window instead of exiting at
+/// once, so the UI can ask about unsaved changes first. Closing the last window quits.
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.first() {
+        let items = app_menu.items()?;
+        if let Some(i) = items.iter().position(|item| {
+            matches!(item, MenuItemKind::Predefined(p) if p.text().is_ok_and(|t| t.starts_with("Quit")))
+        }) {
+            app_menu.remove_at(i)?;
+            let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit imglab", true, Some("CmdOrCtrl+Q"))?;
+            app_menu.insert(&quit, i)?;
+        }
+    }
+    Ok(menu)
+}
+
+const QUIT_MENU_ID: &str = "imglab-quit";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(app_menu)
+        .on_menu_event(|app, event| {
+            if event.id() == QUIT_MENU_ID {
+                match app.get_webview_window("main") {
+                    Some(window) => {
+                        let _ = window.close();
+                    }
+                    None => app.exit(0),
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             read_file,
+            write_file,
             write_image,
             log,
             test_config,
