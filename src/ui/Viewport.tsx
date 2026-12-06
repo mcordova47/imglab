@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { editor } from "../app/editor";
 import { useObservable } from "../app/observable";
 import { useDocument } from "../doc/store";
-import { isImagePath } from "../io/files";
+import { isImagePath, isProjectPath } from "../io/files";
 import { runTestsIfRequested } from "../testing/run";
 import { getTool } from "../tools/registry";
 
@@ -51,8 +51,11 @@ export function Viewport() {
       const p = e.payload;
       setDropHover(p.type === "enter" || p.type === "over");
       if (p.type === "drop") {
-        // Onto an open document: add as layers. Otherwise open the first one.
-        editor.placePaths(p.paths.filter(isImagePath));
+        const project = p.paths.find(isProjectPath);
+        // A project replaces the document (after asking about unsaved changes).
+        if (project) editor.confirmDiscard().then((ok) => ok && editor.openProject(project));
+        // Images onto an open document: add as layers. Otherwise open the first one.
+        else editor.placePaths(p.paths.filter(isImagePath));
       }
     });
     return () => {

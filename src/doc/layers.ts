@@ -74,6 +74,24 @@ export const ROOT_ID = "root";
 let nextUid = 1;
 export const newUid = (prefix: string) => `${prefix}${nextUid++}`;
 
+/**
+ * Make later `newUid`s larger than every numbered `id`/`uid` in `value` (a loaded
+ * document), so new layers, ops and sources never collide with loaded ones. Walks
+ * the plain data generically, so any layer kind is covered.
+ */
+export function reserveUids(value: unknown): void {
+  if (Array.isArray(value)) return value.forEach(reserveUids);
+  if (!value || typeof value !== "object") return;
+  for (const [key, v] of Object.entries(value)) {
+    if ((key === "id" || key === "uid") && typeof v === "string") {
+      const n = /(\d+)$/.exec(v);
+      if (n) nextUid = Math.max(nextUid, Number(n[1]) + 1);
+    } else {
+      reserveUids(v);
+    }
+  }
+}
+
 // ── Construction ──────────────────────────────────────────────────────────────
 
 export function createOpInstance(opId: string): OpInstance {

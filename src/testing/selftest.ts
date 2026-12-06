@@ -1,19 +1,25 @@
 import {
   addLayer,
+  allLayers,
   deleteLayers,
   documentFromImage,
+  findLayer,
+  groupLayers,
   imageLayer,
   rotate90,
+  ROOT_ID,
   setCrop,
+  setLayerProps,
   setParam,
   setStraighten,
   type ImageLayer,
 } from "../doc/document";
 import { editor } from "../app/editor";
+import { isDirty } from "../app/project";
 import { exportSize } from "../app/exportSize";
 import { cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
-import { decodeImage, fileName, log, writeImage } from "../io/files";
+import { decodeImage, fileName, log, readFile, writeImage } from "../io/files";
 import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer } from "../render/Renderer";
 
@@ -229,7 +235,89 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     return false;
   }
   log("selftest: placing OK");
+
+  if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
+  return true;
+}
+
+/**
+ * Save a layered project next to the output, open it again, and check that it
+ * exports exactly the same pixels. Uses the non-asking save/open paths, so no
+ * dialog ever appears.
+ */
+async function projectRoundTrip(renderer: Renderer, input: string, output: string): Promise<boolean> {
+  const ms = (t0: number) => `${(performance.now() - t0).toFixed(0)}ms`;
+  await editor.openPath(input);
+  await editor.placePaths([input]);
+  const [base, top] = docStore.get().root.children;
+  const opUid = (layerId: string, opId: string) =>
+    findLayer(docStore.get().root, layerId)!.ops.find((o) => o.opId === opId)!.uid;
+  docStore.update((d) => setParam(d, opUid(base.id, "saturation"), "amount", -60));
+  docStore.update((d) => setParam(d, opUid(top.id, "exposure"), "stops", 0.7));
+  docStore.update((d) => setLayerProps(d, top.id, { opacity: 0.6, blend: "multiply" }));
+  const { doc: grouped, groupId } = groupLayers(docStore.get(), [top.id]);
+  docStore.update(() => grouped);
+  docStore.update((d) => setParam(d, opUid(groupId!, "contrast"), "amount", 30));
+  docStore.update((d) => setParam(d, opUid(ROOT_ID, "curves"), "curves", {
+    ...IDENTITY_CURVES,
+    master: [{ x: 0, y: 0.05 }, { x: 0.5, y: 0.55 }, { x: 1, y: 1 }],
+  }));
+  docStore.update((d) => {
+    const { width, height } = d.canvas!;
+    return setCrop(d, { x: width * 0.1, y: height * 0.15, width: width * 0.7, height: height * 0.6 });
+  });
+  const dirtyBeforeSave = isDirty();
+  const before = await renderer.exportRGBA();
+
+  // Next to the exported image, with the same name: out.jpg → out.imglab.
+  const path = output.replace(/(\.[^./]*)?$/, ".imglab");
+  let t0 = performance.now();
+  const saved = await editor.saveTo(path);
+  log(`selftest: saved project in ${ms(t0)} → ${path}`);
+  const dirtyAfterSave = isDirty();
+  const savedDoc = docStore.get();
+
+  // Something else in between, so the open really replaces it.
+  editor.newCanvas(100, 100);
+  t0 = performance.now();
+  const opened = await editor.openProject(path);
+  log(`selftest: opened project in ${ms(t0)}`);
+  const after = await renderer.exportRGBA();
+  const projectBytes = (await readFile(path)).length;
+  const sourceBytes = (await readFile(input)).length;
+  log(
+    `selftest: project ${(projectBytes / 1e6).toFixed(2)} MB (one source image ${(sourceBytes / 1e6).toFixed(2)} MB, ` +
+      `placed twice), export ${after.width}×${after.height}`,
+  );
+  const sameDoc = JSON.stringify(docStore.get()) === JSON.stringify(savedDoc);
+  const identical = before.width === after.width && before.height === after.height && sameBytes(before.data, after.data);
+  // New layers after opening never reuse an id from the file.
+  await editor.placePaths([input]);
+  const ids = allLayers(docStore.get().root).flatMap((l) => [l.id, ...l.ops.map((o) => o.uid)]);
+  const uniqueIds = new Set(ids).size === ids.length;
+  const dirtyAfterEdit = isDirty();
+  docStore.undo();
+  const cleanAfterUndo = !isDirty();
+  if (
+    !saved ||
+    !opened ||
+    !sameDoc ||
+    !identical ||
+    !uniqueIds ||
+    !dirtyBeforeSave ||
+    dirtyAfterSave ||
+    !dirtyAfterEdit ||
+    !cleanAfterUndo
+  ) {
+    log(
+      `selftest: FAIL project round trip (saved ${saved}, opened ${opened}, same document ${sameDoc}, ` +
+        `identical pixels ${identical}, unique ids ${uniqueIds}, dirty before save ${dirtyBeforeSave}, ` +
+        `after save ${dirtyAfterSave}, after edit ${dirtyAfterEdit}, clean after undo ${cleanAfterUndo})`,
+    );
+    return false;
+  }
+  log("selftest: project round trip OK (identical pixels after save and open)");
   return true;
 }
 
