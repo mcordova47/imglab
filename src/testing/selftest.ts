@@ -281,6 +281,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     if (offCanvas !== null) log(`selftest: FAIL eyedropper read ${offCanvas} outside the canvas`);
     return false;
   }
+  if (!(await eyedropperHover(renderer))) return false;
 
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
@@ -364,6 +365,42 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
     return false;
   }
   log("selftest: project round trip OK (identical pixels after save and open)");
+  return true;
+}
+
+/**
+ * Hovering with the eyedropper, through the real pointer routing: a synthetic
+ * pointer move over the canvas must show the loupe with the colour under it
+ * (checked against a direct readback), and leaving the canvas must hide it.
+ */
+async function eyedropperHover(renderer: Renderer): Promise<boolean> {
+  const frames = (n: number) =>
+    new Promise<void>((done) => {
+      const step = (k: number) => (k ? requestAnimationFrame(() => step(k - 1)) : done());
+      step(n);
+    });
+  editor.activeTool.set("eyedropper");
+  await frames(2);
+  const wrap = document.querySelector(".canvas-wrap")!;
+  const rect = wrap.getBoundingClientRect();
+  const at = { clientX: rect.left + rect.width * 0.4, clientY: rect.top + rect.height * 0.6 };
+  document.elementFromPoint(at.clientX, at.clientY)!.dispatchEvent(
+    new PointerEvent("pointermove", { ...at, bubbles: true, pointerId: 1, pointerType: "mouse" }),
+  );
+  await frames(6);
+  const shown = document.querySelector(".eyedropper-loupe .hex")?.textContent ?? null;
+  const p = apply(renderer.outputTransform.toSource, editor.clientToImage(at.clientX, at.clientY));
+  const c = await renderer.readPixel(p.x, p.y);
+  const want = c ? "#" + [c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, "0")).join("") : "None";
+  wrap.dispatchEvent(new PointerEvent("pointerout", { ...at, bubbles: true, relatedTarget: null }));
+  await frames(2);
+  const afterLeave = document.querySelector(".eyedropper-loupe");
+  editor.activeTool.set("hand");
+  log(`selftest: eyedropper hover shows ${shown} (readback ${want}), hidden after leaving: ${!afterLeave}`);
+  if (shown !== want || afterLeave) {
+    log("selftest: FAIL eyedropper hover loupe");
+    return false;
+  }
   return true;
 }
 

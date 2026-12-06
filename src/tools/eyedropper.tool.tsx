@@ -3,21 +3,25 @@ import { foregroundColor } from "../app/colors";
 import { editor } from "../app/editor";
 import { Observable, useObservable } from "../app/observable";
 import { apply, type Point } from "../doc/geometry";
+import { docStore } from "../doc/store";
 import { defineTool } from "./types";
 
 /**
- * Eyedropper: press and drag over the canvas to sample the composited image (what
- * you see, before the crop clips it). A loupe follows the pointer with the colour
- * under it and its hex; releasing sets the foreground colour. Transparent pixels
- * and points off the canvas pick nothing.
+ * Eyedropper: while it's the active tool, a loupe follows the pointer over the
+ * canvas with the colour under it and its hex. Clicking (or releasing a drag) sets
+ * the foreground colour. It samples the composited image: what you see, before the
+ * crop clips it. Transparent pixels and points off the canvas pick nothing.
  */
 
 type RGBA = [number, number, number, number];
 
-/** What the loupe shows: where the pointer is (client coordinates) and the colour under it. */
-interface Sample {
+interface At {
   clientX: number;
   clientY: number;
+}
+
+/** What the loupe shows: where the pointer is (client coordinates) and the colour under it. */
+interface Sample extends At {
   color: RGBA | null;
 }
 
@@ -38,7 +42,7 @@ function clientToCanvas(clientX: number, clientY: number): Point | null {
   return apply(renderer.outputTransform.toSource, editor.clientToImage(clientX, clientY));
 }
 
-async function sampleAt(clientX: number, clientY: number): Promise<RGBA | null> {
+async function sampleAt({ clientX, clientY }: At): Promise<RGBA | null> {
   const renderer = editor.renderer.get();
   const p = clientToCanvas(clientX, clientY);
   if (!renderer || !p) return null;
@@ -46,38 +50,73 @@ async function sampleAt(clientX: number, clientY: number): Promise<RGBA | null> 
   return c && c[3] > 0 ? c : null;
 }
 
-// Readbacks are async: run one at a time, always for the latest pointer position,
-// so a fast drag can't queue up GPU work.
-let wanted: { clientX: number; clientY: number } | null = null;
+// ── Sampling ────────────────────────────────────────────────────────────────
+// Readbacks are async. At most one is in flight and at most one starts per
+// animation frame, always for the latest position; the loupe moves with the
+// pointer at once and shows the latest result until the next read lands.
+
+/** Where the loupe is, or null when it's hidden. */
+let pointer: At | null = null;
+/** The latest position to read, numbered so results can be matched to it. */
+let target: (At & { seq: number }) | null = null;
+let seq = 0;
+let readSeq = -1;
+let lastColor: RGBA | null = null;
 let busy = false;
-let commitWhenIdle = false;
+let framePending = false;
+/** A click is waiting for the read of this position to set the foreground colour. */
+let commitSeq: number | null = null;
 
-async function pump() {
-  if (busy) return;
+function schedule() {
+  if (framePending || busy) return;
+  framePending = true;
+  requestAnimationFrame(read);
+}
+
+async function read() {
+  framePending = false;
+  const t = target;
+  if (!t || t.seq === readSeq) return;
   busy = true;
-  let last: RGBA | null = null;
-  try {
-    while (wanted) {
-      const at = wanted;
-      wanted = null;
-      last = await sampleAt(at.clientX, at.clientY).catch(() => null);
-      // Released meanwhile, and nothing newer to show: don't bring the loupe back.
-      if (!commitWhenIdle || wanted) loupe.set({ ...at, color: last });
-    }
-  } finally {
-    busy = false;
+  const color = await sampleAt(t).catch(() => null);
+  busy = false;
+  readSeq = t.seq;
+  lastColor = color;
+  if (pointer) loupe.set({ ...pointer, color });
+  if (commitSeq !== null && readSeq >= commitSeq) {
+    commitSeq = null;
+    if (color) foregroundColor.set(toHex(color));
   }
-  if (commitWhenIdle) {
-    commitWhenIdle = false;
-    if (last) foregroundColor.set(toHex(last));
-    loupe.set(null);
-  }
+  if (target && target.seq !== readSeq) schedule();
 }
 
-function request(e: PointerEvent) {
-  wanted = { clientX: e.clientX, clientY: e.clientY };
-  void pump();
+/** Show the loupe at the pointer and sample there. */
+function track(e: At) {
+  pointer = { clientX: e.clientX, clientY: e.clientY };
+  target = { ...pointer, seq: ++seq };
+  loupe.set({ ...pointer, color: lastColor });
+  schedule();
 }
+
+function hide() {
+  pointer = null;
+  loupe.set(null);
+  if (commitSeq === null) target = null; // a pending click still gets its colour
+}
+
+// Hide when switching tools; resample in place when the image or view changes.
+editor.activeTool.subscribe(() => {
+  if (editor.activeTool.get() === "eyedropper") return;
+  commitSeq = null;
+  hide();
+});
+const resample = () => {
+  if (pointer) track(pointer);
+};
+docStore.subscribe(resample);
+editor.view.subscribe(resample);
+
+// ── Loupe ───────────────────────────────────────────────────────────────────
 
 function EyedropperOverlay() {
   const sample = useObservable(loupe);
@@ -106,20 +145,29 @@ function EyedropperOverlay() {
   );
 }
 
+// ── Tool ────────────────────────────────────────────────────────────────────
+
 export default defineTool({
   id: "eyedropper",
   label: "Eyedropper",
   shortcut: "i",
   cursor: "crosshair",
   order: 20,
+  onPointerMove: track,
+  onPointerLeave: hide,
   onPointerDown(e) {
-    commitWhenIdle = false;
-    request(e);
+    commitSeq = null;
+    track(e);
     return {
-      move: request,
+      move: track,
       up(ev) {
-        request(ev);
-        commitWhenIdle = true;
+        track(ev);
+        commitSeq = seq;
+        // Released outside the canvas: no hover follows, so hide now.
+        const r = (ev.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+        if (r && (ev.clientX < r.left || ev.clientX >= r.right || ev.clientY < r.top || ev.clientY >= r.bottom)) {
+          hide();
+        }
       },
     };
   },
