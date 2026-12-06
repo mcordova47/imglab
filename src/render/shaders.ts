@@ -1,4 +1,5 @@
 import { numberParams, type OpDef } from "../ops/types";
+import { blendFnWgsl } from "./blendModes";
 
 const COLOR_FNS = /* wgsl */ `
 fn to_linear(s: vec3f) -> vec3f {
@@ -120,6 +121,66 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/**
+ * Composites one layer onto the group's result so far ("below"), writing a new
+ * result. The layer is placed by an affine map from canvas pixels to layer pixels
+ * (`m`, `t`); with `exact` set (whole-pixel offset, no scaling or rotation) it's
+ * copied without filtering, otherwise sampled from mip `lod` with antialiased
+ * edges. Then opacity, then the blend mode, following the W3C compositing model
+ * (straight alpha; colours blended in sRGB-encoded space).
+ * Uniform (16 floats): m.abcd, t.ef, layer size, opacity, mode, lod, exact, edge, pad×3.
+ * `edge` is canvas pixels per layer pixel, for the antialiased edge width.
+ */
+export const COMPOSITE_SHADER = /* wgsl */ `
+struct C {
+  m: vec4f,
+  t: vec2f,
+  layer_size: vec2f,
+  opacity: f32,
+  mode: f32,
+  lod: f32,
+  exact: f32,
+  edge: f32,
+};
+@group(0) @binding(0) var below: texture_2d<f32>;
+@group(0) @binding(1) var layer: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var dst: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var<uniform> c: C;
+${COLOR_FNS}
+${blendFnWgsl()}
+fn composite(b: vec4f, s: vec4f, mode: i32) -> vec4f {
+  if (s.a <= 0.0) { return b; }
+  let cb = to_srgb(max(b.rgb, vec3f(0.0)));
+  let cs = to_srgb(max(s.rgb, vec3f(0.0)));
+  let mixed = (1.0 - b.a) * cs + b.a * blend_fn(cb, cs, mode);
+  let ao = s.a + b.a * (1.0 - s.a);
+  let co = s.a * mixed + b.a * (1.0 - s.a) * cb;
+  return vec4f(to_linear(co / ao), ao);
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let px = vec2i(id.xy);
+  if (any(px >= vec2i(textureDimensions(dst)))) { return; }
+  let b = textureLoad(below, px, 0);
+  let p = vec2f(px) + 0.5;
+  let q = c.m.xy * p.x + c.m.zw * p.y + c.t;
+  var s: vec4f;
+  if (c.exact > 0.5) {
+    let i = vec2i(floor(q));
+    let size = vec2i(c.layer_size);
+    let inside = all(i >= vec2i(0)) && all(i < size);
+    s = select(vec4f(0.0), textureLoad(layer, clamp(i, vec2i(0), size - 1), 0), inside);
+  } else {
+    s = textureSampleLevel(layer, samp, q / c.layer_size, c.lod);
+    let d = min(q, c.layer_size - q);
+    s.a *= clamp(min(d.x, d.y) * c.edge + 0.5, 0.0, 1.0);
+  }
+  s.a *= c.opacity;
+  textureStore(dst, px, composite(b, s, i32(c.mode)));
+}
+`;
+
 const FULLSCREEN_VS = /* wgsl */ `
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -142,7 +203,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 /**
  * Draws the working texture into the canvas with the current view (zoom/pan) and
  * output transform (crop/rotation). The view is in output coordinates; `m`/`t` map
- * output → source pixels. With `clip` 0, the image beyond the output rect shows too.
+ * output → canvas pixels. With `clip` 0, the image beyond the output rect shows too.
+ * Transparency shows as a checkerboard.
  * View uniform layout (20 floats):
  *   canvas.xy, output.xy, center.xy, scale, clip, bg.rgba, m.abcd, t.ef, source.xy
  */
@@ -172,6 +234,10 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let in_output = all(out >= vec2f(0.0)) && all(out <= v.output);
   let inside = in_source && (in_output || v.clip == 0.0);
   let rgb = to_srgb(clamp(c.rgb, vec3f(0.0), vec3f(1.0)));
-  return vec4f(select(v.bg.rgb, rgb, inside), 1.0);
+  // Transparent areas show a checkerboard.
+  let cell = vec2i(floor(pos.xy / 10.0));
+  let checker = select(0.62, 0.78, ((cell.x + cell.y) & 1) == 0);
+  let shown = mix(vec3f(checker), rgb, clamp(c.a, 0.0, 1.0));
+  return vec4f(select(v.bg.rgb, shown, inside), 1.0);
 }
 `;

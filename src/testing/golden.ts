@@ -1,3 +1,5 @@
+import { compositeCases } from "./compositeCases";
+import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
 import { createOpInstance, type OpInstance } from "../doc/document";
 import { log } from "../io/files";
@@ -47,13 +49,13 @@ interface Result {
 export async function runGoldenTests(renderer: Renderer, update: boolean): Promise<boolean> {
   const bitmap = await fixtureBitmap();
   const { width, height } = bitmap;
-  renderer.setImage(bitmap);
+  useImage(renderer, bitmap);
   const all = [...cases(), ...geometryCases(width, height)];
   let failed = 0;
   let written = 0;
 
   // The identity case is compared against the untouched fixture itself.
-  renderer.setOps([]);
+  useOps(renderer, []);
   const fixture = await renderer.exportRGBA();
   await compare("fixture", fixture, update);
 
@@ -62,7 +64,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...(await checkExactTurns(renderer, fixture)),
     ...(await checkBoxDownsample(renderer)),
   ];
-  renderer.setImage(bitmap); // the downsample check used its own image
+  useImage(renderer, bitmap); // the downsample check used its own image
   for (const f of checks) log(`golden: FAIL geometry: ${f}`);
   if (!checks.length) {
     log("golden: geometry checks passed (pure crop math, exact quarter turns, box downsample)");
@@ -70,7 +72,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
   failed += checks.length ? 1 : 0;
 
   for (const c of all) {
-    renderer.setOps(c.ops);
+    useOps(renderer, c.ops);
     renderer.setOutput(c.geometry ? cropOutput(c.geometry, width, height) : identityOutput(width, height));
     const image = await renderer.exportRGBA(c.size);
     const isIdentity = c.name === "identity";
@@ -87,8 +89,23 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
       log(`golden: wrote ${c.name}`);
     }
   }
+  // Layers and compositing.
+  const composites = compositeCases(renderer, { id: "test", name: "fixture", width, height });
+  for (const c of composites) {
+    useDocument(renderer, c.doc);
+    const r = await compare(c.name, await renderer.exportRGBA(), update);
+    if (r.status === "mismatch") {
+      failed++;
+      log(`golden: FAIL ${c.name}: ${r.diff_pixels} pixels differ (max ${r.max_diff}/255) → tests/golden/${c.name}.actual.png`);
+    } else if (r.status === "written") {
+      written++;
+      log(`golden: wrote ${c.name}`);
+    }
+  }
+  const total = all.length + composites.length;
+
   log(
-    `golden: ${all.length - failed}/${all.length} passed` + (written ? `, ${written} references written` : ""),
+    `golden: ${total - failed}/${total} passed` + (written ? `, ${written} references written` : ""),
   );
   return failed === 0;
 

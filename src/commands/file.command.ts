@@ -4,6 +4,13 @@ import { defineCommand } from "./types";
 
 export default [
   defineCommand({
+    id: "file.new",
+    label: "New",
+    shortcut: "Mod+N",
+    run: () => editor.newCanvasPrompt.set(true),
+    enabled: () => !!editor.renderer.get(),
+  }),
+  defineCommand({
     id: "file.open",
     label: "Open",
     shortcut: "Mod+O",
@@ -15,6 +22,6 @@ export default [
     label: "Export",
     shortcut: "Mod+E",
     run: () => editor.exportImage(),
-    enabled: () => !!docStore.get().image,
+    enabled: () => !!docStore.get().canvas,
   }),
 ];

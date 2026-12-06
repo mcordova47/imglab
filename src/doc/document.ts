@@ -1,4 +1,3 @@
-import { getOp, opRegistry } from "../ops/registry";
 import type { ParamValue } from "../ops/types";
 import {
   DEFAULT_GEOMETRY,
@@ -9,109 +8,196 @@ import {
   type Geometry,
   type Rect,
 } from "./geometry";
+import {
+  createOpInstance,
+  findLayer,
+  findOpOwner,
+  findParent,
+  groupLayer,
+  imageLayer,
+  insertLayer,
+  isWithin,
+  removeLayers,
+  ROOT_ID,
+  rootGroup,
+  updateLayer,
+  type BlendMode,
+  type GroupLayer,
+  type ImageRef,
+  type Layer,
+} from "./layers";
+
+export * from "./layers";
 
 /**
  * The document is plain, immutable data. Every edit returns a new Document;
  * nothing mutates one in place. Undo/redo is a history of these (see history.ts).
  *
- * Pixel data isn't stored here — only a reference to it. The renderer owns pixels.
+ * Pixel data isn't stored here — only references to it (`ImageRef.id`). The
+ * renderer owns pixels.
  */
-export interface ImageRef {
-  id: string;
-  name: string;
-  width: number;
-  height: number;
-}
-
-export interface OpInstance {
-  uid: string;
-  opId: string;
-  enabled: boolean;
-  /** Numbers for numeric params; immutable `CurvesValue` data for curve params. */
-  params: Readonly<Record<string, ParamValue>>;
-}
-
 export interface Document {
-  image: ImageRef | null;
-  ops: readonly OpInstance[];
+  /** Shown in the toolbar and used to name exports. */
+  name: string;
+  /** Canvas size in pixels; null until something is opened or created. */
+  canvas: { width: number; height: number } | null;
+  /** "Whole image": everything, with the overall adjustments. */
+  root: GroupLayer;
   /**
-   * Crop and orientation, applied after the ops. Non-destructive: the full source
-   * is kept, so a crop can be loosened later. See geometry.ts for the spaces.
+   * Crop and orientation of the whole canvas, applied last. Non-destructive: a crop
+   * can be loosened later. See geometry.ts for the spaces.
    */
   geometry: Geometry;
 }
 
-let nextUid = 1;
-export const newUid = (prefix: string) => `${prefix}${nextUid++}`;
-
-export function createOpInstance(opId: string): OpInstance {
-  const def = getOp(opId);
-  return {
-    uid: newUid("op"),
-    opId,
-    enabled: true,
-    params: Object.fromEntries(def.params.map((p) => [p.key, p.default])),
-  };
-}
-
-/** The basic adjustments, always present, in this order. */
-const DEFAULT_OPS = [
-  "exposure",
-  "brightness",
-  "contrast",
-  "curves",
-  "shadows-highlights",
-  "white-balance",
-  "saturation",
-  "blur",
-].filter((id) => opRegistry.has(id));
-
 export function emptyDocument(): Document {
-  return { image: null, ops: DEFAULT_OPS.map(createOpInstance), geometry: DEFAULT_GEOMETRY };
+  return { name: "Untitled", canvas: null, root: rootGroup(), geometry: DEFAULT_GEOMETRY };
 }
 
-/** A new image starts uncropped and upright. */
-export function withImage(doc: Document, image: ImageRef): Document {
-  return { ...doc, image, geometry: DEFAULT_GEOMETRY };
+/** A document of one photo, with the canvas sized to it (what opening a file makes). */
+export function documentFromImage(source: ImageRef): Document {
+  const canvas = { width: source.width, height: source.height };
+  return { name: source.name, canvas, root: rootGroup([imageLayer(source, canvas)]), geometry: DEFAULT_GEOMETRY };
 }
 
-export function setParam(doc: Document, uid: string, key: string, value: ParamValue): Document {
-  return {
-    ...doc,
-    ops: doc.ops.map((op) =>
-      op.uid === uid ? { ...op, params: { ...op.params, [key]: value } } : op,
-    ),
-  };
+/** An empty, transparent canvas. */
+export function blankDocument(width: number, height: number): Document {
+  return { name: "Untitled", canvas: { width, height }, root: rootGroup(), geometry: DEFAULT_GEOMETRY };
 }
 
-export function resetOps(doc: Document): Document {
-  return { ...doc, ops: doc.ops.map((op) => ({ ...createOpInstance(op.opId), uid: op.uid })) };
+const withRoot = (doc: Document, root: GroupLayer): Document => (root === doc.root ? doc : { ...doc, root });
+
+// ── Adjustments ───────────────────────────────────────────────────────────────
+
+/** Set a param of the op with uid `opUid`, wherever it is in the tree. */
+export function setParam(doc: Document, opUid: string, key: string, value: ParamValue): Document {
+  const owner = findOpOwner(doc.root, opUid);
+  if (!owner) return doc;
+  return withRoot(
+    doc,
+    updateLayer(doc.root, owner.id, (l) => ({
+      ...l,
+      ops: l.ops.map((op) => (op.uid === opUid ? { ...op, params: { ...op.params, [key]: value } } : op)),
+    })),
+  );
 }
 
-// ── Crop and orientation ─────────────────────────────────────────────────────
+/** Put every adjustment of one layer back to its default. */
+export function resetOps(doc: Document, layerId: string): Document {
+  return withRoot(
+    doc,
+    updateLayer(doc.root, layerId, (l) => ({
+      ...l,
+      ops: l.ops.map((op) => ({ ...createOpInstance(op.opId), uid: op.uid })),
+    })),
+  );
+}
+
+// ── Layer properties ──────────────────────────────────────────────────────────
+
+export interface LayerProps {
+  name?: string;
+  visible?: boolean;
+  opacity?: number;
+  blend?: BlendMode;
+}
+
+export function setLayerProps(doc: Document, id: string, props: LayerProps): Document {
+  const layer = findLayer(doc.root, id);
+  if (!layer) return doc;
+  const changed = (Object.keys(props) as (keyof LayerProps)[]).some((k) => props[k] !== layer[k]);
+  return changed ? withRoot(doc, updateLayer(doc.root, id, (l) => ({ ...l, ...props }))) : doc;
+}
+
+// ── Structure ─────────────────────────────────────────────────────────────────
+
+/** Add a layer at the top of group `parentId` (default: the whole image). */
+export function addLayer(doc: Document, layer: Layer, parentId = ROOT_ID): Document {
+  const parent = findLayer(doc.root, parentId);
+  if (parent?.kind !== "group") return doc;
+  return withRoot(doc, insertLayer(doc.root, parentId, parent.children.length, layer));
+}
+
+export function deleteLayers(doc: Document, ids: readonly string[]): Document {
+  const set = new Set(ids.filter((id) => id !== ROOT_ID));
+  return set.size ? withRoot(doc, removeLayers(doc.root, set)) : doc;
+}
+
+/**
+ * Move layer `id` into group `parentId` at `index` (bottom = 0), where `index`
+ * counts the parent's children as they are before the move.
+ */
+export function moveLayer(doc: Document, id: string, parentId: string, index: number): Document {
+  if (id === ROOT_ID || isWithin(doc.root, parentId, id)) return doc; // can't move into itself
+  const from = findParent(doc.root, id);
+  const layer = findLayer(doc.root, id);
+  if (!from || !layer) return doc;
+  // Removing it first shifts later siblings down by one.
+  const target = from.parent.id === parentId && from.index < index ? index - 1 : index;
+  if (from.parent.id === parentId && from.index === target) return doc;
+  const without = removeLayers(doc.root, new Set([id]));
+  return withRoot(doc, insertLayer(without, parentId, target, layer));
+}
+
+/**
+ * Put `ids` (siblings in one group) into a new group, at the position of the
+ * topmost of them, keeping their order. Returns the document and the new group's id.
+ */
+export function groupLayers(doc: Document, ids: readonly string[]): { doc: Document; groupId: string | null } {
+  const places = ids.map((id) => findParent(doc.root, id));
+  if (!places.length || places.some((p) => !p) || new Set(places.map((p) => p!.parent.id)).size !== 1) {
+    return { doc, groupId: null };
+  }
+  const parent = places[0]!.parent;
+  const members = parent.children.filter((c) => ids.includes(c.id));
+  const top = Math.max(...places.map((p) => p!.index));
+  const group = groupLayer("Group", members);
+  // Index of the topmost member once the members are removed from the parent.
+  const insertAt = top - (members.length - 1);
+  const without = removeLayers(doc.root, new Set(ids));
+  return { doc: withRoot(doc, insertLayer(without, parent.id, insertAt, group)), groupId: group.id };
+}
+
+/** Replace a group by its children, in place. The group's own adjustments, opacity and blend are dropped. */
+export function ungroup(doc: Document, groupId: string): Document {
+  const group = findLayer(doc.root, groupId);
+  const place = findParent(doc.root, groupId);
+  if (group?.kind !== "group" || !place) return doc;
+  return withRoot(
+    doc,
+    updateLayer(doc.root, place.parent.id, (p) => {
+      if (p.kind !== "group") return p;
+      const children = [...p.children];
+      children.splice(place.index, 1, ...group.children);
+      return { ...p, children };
+    }),
+  );
+}
+
+// ── Crop and orientation (of the whole canvas) ───────────────────────────────
 
 /** Replace crop, quarter turns and straighten at once (e.g. the crop tool's Apply). */
 export function setGeometry(doc: Document, geometry: Geometry): Document {
-  if (!doc.image) return doc;
-  const next = normalizeGeometry(geometry, doc.image.width, doc.image.height);
+  if (!doc.canvas) return doc;
+  const next = normalizeGeometry(geometry, doc.canvas.width, doc.canvas.height);
   // No change, no new document (so it isn't an undo step).
   return sameGeometry(next, doc.geometry) ? doc : { ...doc, geometry: next };
 }
 
-/** Crop to `rect`, in frame space (the image after quarter turns). Null removes the crop. */
+/** Crop to `rect`, in frame space (the canvas after quarter turns). Null removes the crop. */
 export function setCrop(doc: Document, crop: Rect | null): Document {
   return setGeometry(doc, { ...doc.geometry, crop });
 }
 
 /** Turn 90° clockwise (1) or counter-clockwise (−1); the crop turns with the image. */
 export function rotate90(doc: Document, dir: 1 | -1): Document {
-  if (!doc.image) return doc;
-  return setGeometry(doc, rotateGeometry(doc.geometry, dir, doc.image.width, doc.image.height));
+  if (!doc.canvas) return doc;
+  return setGeometry(doc, rotateGeometry(doc.geometry, dir, doc.canvas.width, doc.canvas.height));
 }
 
 /** Straighten by `degrees` (clockwise), shrinking the crop if it no longer fits. */
 export function setStraighten(doc: Document, degrees: number): Document {
-  if (!doc.image) return doc;
-  const { width, height } = doc.image;
+  if (!doc.canvas) return doc;
+  const { width, height } = doc.canvas;
   return setGeometry(doc, straightenGeometry(doc.geometry, degrees, doc.geometry.crop, width, height));
 }

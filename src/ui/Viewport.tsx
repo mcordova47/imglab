@@ -61,7 +61,7 @@ export function Viewport() {
   }, []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!doc.image || e.button !== 0) return;
+    if (!doc.canvas || e.button !== 0) return;
     const handlers = tool.onPointerDown?.(e.nativeEvent);
     if (!handlers) return;
     const el = e.currentTarget;
@@ -82,12 +82,14 @@ export function Viewport() {
   return (
     <div className="canvas-wrap" style={{ cursor: tool.cursor }} onPointerDown={onPointerDown}>
       <canvas ref={canvasRef} />
-      {doc.image && Overlay && (
+      {doc.canvas && Overlay && (
         <div className="overlay">
           <Overlay />
         </div>
       )}
-      {!doc.image && !fatal && <div className="empty">Drop a photo here, or press ⌘O</div>}
+      {!doc.canvas && !fatal && (
+        <div className="empty">Drop a photo here, press ⌘O to open one, or ⌘N for a blank canvas</div>
+      )}
       {dropHover && <div className="drop-hover">Drop to open</div>}
       {fatal && <div className="empty error">{fatal}</div>}
     </div>

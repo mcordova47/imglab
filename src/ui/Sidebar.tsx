@@ -1,4 +1,4 @@
-import { resetOps, setParam, type OpInstance } from "../doc/document";
+import { resetOps, setParam, type Layer, type OpInstance } from "../doc/document";
 import { docStore } from "../doc/store";
 import { getOp } from "../ops/registry";
 import type { CurvesValue } from "../ops/spline";
@@ -62,16 +62,21 @@ function OpName({ def }: { def: OpDef }) {
   return <h3 className="op-name">{def.name}</h3>;
 }
 
-export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disabled: boolean }) {
+/** The adjustments of one layer, group, or the whole image. */
+export function Adjustments({ layer, disabled }: { layer: Layer | null; disabled: boolean }) {
   return (
-    <aside className={`sidebar ${disabled ? "disabled" : ""}`}>
+    <section className={`adjustments ${disabled || !layer ? "disabled" : ""}`}>
       <div className="sidebar-header">
-        <h2>Adjustments</h2>
-        <button className="link" onClick={() => docStore.update(resetOps)}>
-          Reset all
-        </button>
+        <h2>
+          Adjustments{layer && <span className="for-layer"> · {layer.name}</span>}
+        </h2>
+        {layer && (
+          <button className="link" onClick={() => docStore.update((d) => resetOps(d, layer.id))}>
+            Reset all
+          </button>
+        )}
       </div>
-      {ops.map((op) => (
+      {layer?.ops.map((op) => (
         <section key={op.uid} className="op">
           <OpName def={getOp(op.opId)} />
           {getOp(op.opId).params.map((p) => (
@@ -79,6 +84,6 @@ export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disable
           ))}
         </section>
       ))}
-    </aside>
+    </section>
   );
 }

@@ -25,13 +25,15 @@ Each feature should mostly add files, not edit shared ones. This is what lets se
 | An adjustment or filter | `src/ops/<name>.op.ts` (contract in [src/ops/types.ts](src/ops/types.ts)) | [src/ops/registry.ts](src/ops/registry.ts), automatic |
 | A keyboard shortcut or action | `src/commands/<area>.command.ts` (see [src/commands/types.ts](src/commands/types.ts)) | [src/commands/registry.ts](src/commands/registry.ts), automatic |
 | A canvas tool (crop, brush, selection…) | `src/tools/<name>.tool.ts(x)` (see [src/tools/types.ts](src/tools/types.ts)) | [src/tools/registry.ts](src/tools/registry.ts), automatic |
+| A blend mode | one entry in [src/render/blendModes.ts](src/render/blendModes.ts) | the table itself |
 
 Shared pieces:
-- [src/doc/document.ts](src/doc/document.ts): the document types and the pure edit functions.
+- [src/doc/layers.ts](src/doc/layers.ts): the layer tree. Every node (image or group) has adjustments (`ops`), opacity, blend mode and visibility. The root group is "Whole image". Image layers have a `source` (pixels, by id) and a `transform` (centre, scale, rotation on the canvas). Children are stored bottom to top. Edits copy only the path to the changed node, so untouched nodes keep their identity: the renderer caches by it.
+- [src/doc/document.ts](src/doc/document.ts): the document (name, canvas size, root, crop geometry) and the pure edit functions (layers, grouping, moving, params, crop).
 - [src/doc/store.ts](src/doc/store.ts): the current document and its undo history. Every `docStore.update` is one undo step. For a continuous gesture (a drag), pass `{ group: "<key>" }` on each update and call `docStore.endGroup()` when it ends, so the whole gesture is one step.
-- [src/app/editor.ts](src/app/editor.ts): non-document state (renderer, view, active tool, status) and actions (open, export, zoom).
-- [src/ui/](src/ui/): Toolbar, Viewport (canvas and pointer routing to the active tool), Sidebar, keyboard routing.
-- [src/render/](src/render/): the only code that touches the GPU.
+- [src/app/editor.ts](src/app/editor.ts): non-document state (renderer, view, active tool, layer selection, status) and actions (open, new canvas, export, zoom). The selection isn't in the document, so it isn't undone. `editor.focusedLayer()` is what the adjustments panel edits.
+- [src/ui/](src/ui/): Toolbar, Viewport (canvas and pointer routing to the active tool), LayersPanel, Adjustments (Sidebar.tsx), popovers, keyboard routing.
+- [src/render/](src/render/): the only code that touches the GPU. Sources are uploaded with `renderer.addSource(id, pixels)`. The editor passes every document change to `renderer.setScene`. An image layer's ops run on its source, a group composites its visible children and then runs its own ops, and the root is displayed and exported through the crop.
 - [src-tauri/src/lib.rs](src-tauri/src/lib.rs): file I/O, encoding, test hooks, macOS APIs.
 
 ## Architecture rules
@@ -40,10 +42,11 @@ Shared pieces:
 2. **Only `src/render/` touches the GPU.**
 3. **Color:** the working space is linear-light sRGB in `rgba16float`. Sources are 8-bit. Ops that should feel perceptual (brightness, contrast, saturation) convert with `to_srgb`/`to_linear` internally.
 4. **Rust handles file I/O, encoding and macOS APIs.** Binary data crosses the boundary as raw IPC bodies (`ipc::Response` / `InvokeBody::Raw`), never JSON arrays. Long work runs in `spawn_blocking`.
-5. **Tool overlays** sit in a layer with `pointer-events: none`. Their interactive children get pointer events back and should `stopPropagation()` on pointerdown, so the tool's own canvas drag doesn't also start.
+5. **Compositing** blends in sRGB-encoded space with straight alpha (the W3C model), as Photoshop and Affinity do by default. Op results stay in linear light.
+6. **Tool overlays** sit in a layer with `pointer-events: none`. Their interactive children get pointer events back and should `stopPropagation()` on pointerdown, so the tool's own canvas drag doesn't also start.
 
 ## Conventions
 
 - Tools are installed with Homebrew, not curl|sh installers.
 - Name the measured numbers (from self-test) when claiming something is fast enough.
-- One branch and one pull request per feature. Run `npx tsc --noEmit` and `npm run test:golden` before opening it.
+- One branch and one pull request per feature. Run `npx tsc --noEmit`, `npm run test:unit` and `npm run test:golden` before opening it, and the self-test after renderer or UI changes. During tests, any UI error (React, uncaught, WGSL) fails the run. The self-test exercises the UI; the golden tests drive the renderer directly (see [src/testing/scene.ts](src/testing/scene.ts)).

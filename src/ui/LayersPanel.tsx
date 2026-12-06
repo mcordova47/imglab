@@ -1,0 +1,259 @@
+import { useRef, useState } from "react";
+import { editor } from "../app/editor";
+import { useObservable } from "../app/observable";
+import {
+  findParent,
+  moveLayer,
+  ROOT_ID,
+  setLayerProps,
+  type GroupLayer,
+  type Layer,
+} from "../doc/document";
+import { docStore, useDocument } from "../doc/store";
+import { BLEND_MODES } from "../render/blendModes";
+
+/** A row of the panel: the tree flattened top-first, with nesting depth. */
+interface Row {
+  layer: Layer;
+  depth: number;
+}
+
+function rowsOf(root: GroupLayer, collapsed: ReadonlySet<string>): Row[] {
+  const rows: Row[] = [{ layer: root, depth: 0 }];
+  const visit = (g: GroupLayer, depth: number) => {
+    for (const child of [...g.children].reverse()) {
+      rows.push({ layer: child, depth });
+      if (child.kind === "group" && !collapsed.has(child.id)) visit(child, depth + 1);
+    }
+  };
+  visit(root, 1);
+  return rows;
+}
+
+/** Where a dragged layer would land: into `parentId` at `index` (bottom = 0). */
+interface DropTarget {
+  parentId: string;
+  index: number;
+  /** For the indicator: the row and which part of it. */
+  rowId: string;
+  where: "above" | "below" | "into";
+}
+
+function dropTargetFor(root: GroupLayer, row: Layer, fraction: number): DropTarget | null {
+  if (row.id === ROOT_ID) return { parentId: ROOT_ID, index: root.children.length, rowId: row.id, where: "into" };
+  const place = findParent(root, row.id);
+  if (!place) return null;
+  if (row.kind === "group" && fraction > 0.3 && fraction < 0.7) {
+    return { parentId: row.id, index: row.children.length, rowId: row.id, where: "into" };
+  }
+  // The panel is top-first, so "above" a row means one index higher in its group.
+  return fraction < 0.5
+    ? { parentId: place.parent.id, index: place.index + 1, rowId: row.id, where: "above" }
+    : { parentId: place.parent.id, index: place.index, rowId: row.id, where: "below" };
+}
+
+/** Pixels the pointer must move before a press on a row becomes a drag. */
+const DRAG_THRESHOLD = 4;
+
+export function LayersPanel({ disabled }: { disabled: boolean }) {
+  const doc = useDocument();
+  const selection = useObservable(editor.selection);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [drop, setDrop] = useState<DropTarget | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const rowEls = useRef(new Map<string, HTMLElement>());
+  const anchor = useRef<string | null>(null);
+
+  const rows = rowsOf(doc.root, collapsed);
+  const selected = new Set(selection.filter((id) => rows.some((r) => r.layer.id === id)));
+  if (!selected.size) selected.add(ROOT_ID);
+
+  const select = (e: React.MouseEvent | React.PointerEvent, id: string) => {
+    if (e.metaKey) {
+      const next = new Set(selected);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      next.delete(ROOT_ID);
+      editor.select([...next]);
+    } else if (e.shiftKey && anchor.current) {
+      const ids = rows.map((r) => r.layer.id);
+      const [a, b] = [ids.indexOf(anchor.current), ids.indexOf(id)].sort((x, y) => x - y);
+      if (a >= 0) editor.select(ids.slice(a, b + 1).filter((x) => x !== ROOT_ID));
+    } else {
+      editor.select([id]);
+      anchor.current = id;
+    }
+  };
+
+  const toggleCollapsed = (id: string) =>
+    setCollapsed((c) => {
+      const next = new Set(c);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  /** Press on a row: select it, and drag it to move it (not the whole image). */
+  const onRowPointerDown = (e: React.PointerEvent, layer: Layer) => {
+    if (e.button !== 0 || renaming) return;
+    select(e, layer.id);
+    if (layer.id === ROOT_ID || e.metaKey || e.shiftKey) return;
+    const start = { x: e.clientX, y: e.clientY };
+    let active = false;
+    let target: DropTarget | null = null;
+    const move = (ev: PointerEvent) => {
+      if (!active && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
+      active = true;
+      setDragging(layer.id);
+      target = null;
+      for (const r of rows) {
+        const el = rowEls.current.get(r.layer.id);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (ev.clientY >= rect.top && ev.clientY < rect.bottom) {
+          target = dropTargetFor(doc.root, r.layer, (ev.clientY - rect.top) / rect.height);
+          break;
+        }
+      }
+      setDrop(target);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setDrop(null);
+      setDragging(null);
+      if (active && target) {
+        const t = target;
+        docStore.update((d) => moveLayer(d, layer.id, t.parentId, t.index));
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const focused = editor.focusedLayer();
+
+  return (
+    <section className={`layers ${disabled ? "disabled" : ""}`}>
+      <div className="sidebar-header">
+        <h2>Layers</h2>
+      </div>
+      <div className="layer-list" role="tree">
+        {rows.map(({ layer, depth }) => {
+          const isRoot = layer.id === ROOT_ID;
+          const indicator = drop?.rowId === layer.id ? `drop-${drop.where}` : "";
+          return (
+            <div
+              key={layer.id}
+              ref={(el) => {
+                if (el) rowEls.current.set(layer.id, el);
+                else rowEls.current.delete(layer.id);
+              }}
+              role="treeitem"
+              aria-selected={selected.has(layer.id)}
+              className={[
+                "layer-row",
+                selected.has(layer.id) ? "selected" : "",
+                isRoot ? "root" : "",
+                !layer.visible ? "hidden" : "",
+                dragging === layer.id ? "dragging" : "",
+                indicator,
+              ].join(" ")}
+              style={{ paddingLeft: 6 + depth * 14 }}
+              onPointerDown={(e) => onRowPointerDown(e, layer)}
+              onDoubleClick={() => !isRoot && setRenaming(layer.id)}
+            >
+              {isRoot ? (
+                <span className="layer-icon">★</span>
+              ) : (
+                <button
+                  className="layer-eye"
+                  title={layer.visible ? "Hide" : "Show"}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => docStore.update((d) => setLayerProps(d, layer.id, { visible: !layer.visible }))}
+                >
+                  {layer.visible ? "●" : "○"}
+                </button>
+              )}
+              {layer.kind === "group" && !isRoot && (
+                <button
+                  className="layer-twisty"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => toggleCollapsed(layer.id)}
+                >
+                  {collapsed.has(layer.id) ? "▸" : "▾"}
+                </button>
+              )}
+              {renaming === layer.id ? (
+                <input
+                  className="layer-rename"
+                  autoFocus
+                  defaultValue={layer.name}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onBlur={(e) => {
+                    const name = e.target.value.trim();
+                    if (name) docStore.update((d) => setLayerProps(d, layer.id, { name }));
+                    setRenaming(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    if (e.key === "Escape") setRenaming(null);
+                    e.stopPropagation();
+                  }}
+                />
+              ) : (
+                <span className="layer-name">{layer.name}</span>
+              )}
+              {!isRoot && layer.opacity < 1 && <span className="meta">{Math.round(layer.opacity * 100)}%</span>}
+              {!isRoot && layer.blend !== "normal" && (
+                <span className="meta">{BLEND_MODES.find((m) => m.id === layer.blend)?.name}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {focused.id !== ROOT_ID && selected.size === 1 && <LayerProps layer={focused} />}
+    </section>
+  );
+}
+
+/** Opacity and blend mode of the selected layer. */
+function LayerProps({ layer }: { layer: Layer }) {
+  const group = `opacity:${layer.id}`;
+  const setOpacity = (v: number) =>
+    docStore.update((d) => setLayerProps(d, layer.id, { opacity: v / 100 }), { group });
+  return (
+    <div className="layer-props">
+      <label className="param">
+        <span className="param-label">Opacity</span>
+        <span className="param-value">{Math.round(layer.opacity * 100)}%</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={Math.round(layer.opacity * 100)}
+          onChange={(e) => setOpacity(Number(e.target.value))}
+          onPointerDown={() => {
+            docStore.endGroup();
+            window.addEventListener("pointerup", docStore.endGroup, { once: true });
+          }}
+          onBlur={docStore.endGroup}
+        />
+      </label>
+      <label className="blend">
+        <span className="param-label">Blend</span>
+        <select
+          value={layer.blend}
+          onChange={(e) => docStore.update((d) => setLayerProps(d, layer.id, { blend: e.target.value }))}
+        >
+          {BLEND_MODES.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}

@@ -21,13 +21,14 @@ export function Toolbar() {
   useObservable(editor.renderer); // re-render once the GPU is ready
   const view = useObservable(editor.view);
   const activeTool = useObservable(editor.activeTool);
-  const image = doc.image;
+  const canvas = doc.canvas;
   // The output size, live while the crop tool edits its draft.
   const geometry = useObservable(editor.geometryPreview) ?? doc.geometry;
-  const size = image && outputSize(geometry, image.width, image.height);
+  const size = canvas && outputSize(geometry, canvas.width, canvas.height);
 
   return (
     <header className="toolbar">
+      <CommandButton id="file.new" />
       <CommandButton id="file.open" />
       <CommandButton id="file.export" />
       {/* Only show tool buttons once there's a choice to make. */}
@@ -46,10 +47,10 @@ export function Toolbar() {
         </div>
       )}
       <span className="spacer" />
-      {image && (
+      {canvas && (
         <>
           <span className="meta">
-            {image.name} · {size!.width}×{size!.height}
+            {doc.name} · {size!.width}×{size!.height}
           </span>
           <CommandButton id="view.fit" />
           <CommandButton id="view.actual" />

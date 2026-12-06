@@ -1,12 +1,20 @@
-import type { OpInstance } from "../doc/document";
-import { identityOutput, type OutputTransform } from "../doc/geometry";
+import { identityOutput, type Affine, type OutputTransform } from "../doc/geometry";
+import type { GroupLayer, ImageLayer, Layer, OpInstance, Transform } from "../doc/layers";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
-import { DISPLAY_SHADER, IMPORT_SHADER, MIP_SHADER, OUTPUT_SHADER, opShader } from "./shaders";
+import { blendModeIndex } from "./blendModes";
+import {
+  COMPOSITE_SHADER,
+  DISPLAY_SHADER,
+  IMPORT_SHADER,
+  MIP_SHADER,
+  OUTPUT_SHADER,
+  opShader,
+} from "./shaders";
 
 /**
- * What part of the output (the cropped, rotated image) is on screen.
+ * What part of the output (the cropped, rotated canvas) is on screen.
  * `zoom` is CSS pixels per output pixel.
  */
 export interface View {
@@ -20,6 +28,12 @@ export interface RGBAImage {
   data: Uint8Array;
   width: number;
   height: number;
+}
+
+/** What the renderer draws: the canvas size and the layer tree. */
+export interface Scene {
+  canvas: { width: number; height: number } | null;
+  root: GroupLayer;
 }
 
 const WORK_FORMAT: GPUTextureFormat = "rgba16float";
@@ -49,6 +63,7 @@ interface Lut {
   value: CurvesValue;
 }
 
+/** A float texture with views of each mip level. */
 interface WorkTexture {
   texture: GPUTexture;
   level0: GPUTextureView;
@@ -56,11 +71,77 @@ interface WorkTexture {
   all: GPUTextureView;
 }
 
+/** Uploaded pixels: 8-bit, read through an sRGB view (so sampling yields linear light), with mips. */
+interface Source {
+  texture: GPUTexture;
+  /** rgba8unorm view of level 0, for the import pass into the float pipeline. */
+  raw: GPUTextureView;
+  /** rgba8unorm-srgb view of all levels, for sampling. */
+  srgb: GPUTextureView;
+  width: number;
+  height: number;
+}
+
+/** Something a parent can composite: a texture view plus its size. */
+interface Rendered {
+  view: GPUTextureView;
+  width: number;
+  height: number;
+  /** All mip levels present (for display/export of the root). */
+  levels: number;
+}
+
+interface LayerCache {
+  ops: readonly OpInstance[];
+  sourceId: string;
+  epoch: number;
+  showOriginal: boolean;
+  result: WorkTexture | null;
+  rendered: Rendered;
+}
+
+interface GroupCache {
+  node: GroupLayer;
+  epoch: number;
+  showOriginal: boolean;
+  result: WorkTexture | null;
+  rendered: Rendered;
+}
+
+/** True for a placement that maps layer pixels 1:1 onto whole canvas pixels. */
+function isExact(t: Transform, w: number, h: number): boolean {
+  const ox = t.x - w / 2;
+  const oy = t.y - h / 2;
+  return t.scaleX === 1 && t.scaleY === 1 && t.rotation % 360 === 0 && Number.isInteger(ox) && Number.isInteger(oy);
+}
+
+/** Canvas pixel → layer pixel. */
+export function canvasToLayer(t: Transform, w: number, h: number): Affine {
+  const r = (-t.rotation * Math.PI) / 180;
+  const cos = Math.cos(r);
+  const sin = Math.sin(r);
+  // p_layer = S⁻¹ · R(−θ) · (p − centre) + (w/2, h/2)
+  const a = cos / t.scaleX;
+  const b = sin / t.scaleY;
+  const c = -sin / t.scaleX;
+  const d = cos / t.scaleY;
+  const e = -(a * t.x + c * t.y) + w / 2;
+  const f = -(b * t.x + d * t.y) + h / 2;
+  return [a, b, c, d, e, f];
+}
+
 /**
- * The only code that talks to the GPU. Holds the source pixels, evaluates the op
- * stack into a linear float working texture at full source size, and draws it into
- * the canvas through the output transform (crop, rotation, straighten). Export
- * applies the same transform.
+ * The only code that talks to the GPU. Holds uploaded pixels (sources), evaluates
+ * the layer tree into a linear float canvas, and draws it into the window through
+ * the output transform (crop, rotation, straighten). Export applies the same
+ * transform.
+ *
+ * Evaluation: an image layer's ops run on its source at the source's size; a group
+ * composites its visible children (opacity, blend mode, placement) and then runs
+ * its own ops. Results are cached by node identity — the document is immutable, so
+ * an unchanged node is reused, and dragging one layer's slider only redoes that
+ * layer and the groups above it. A single photo that exactly fills the canvas
+ * with nothing on top is shown directly, without compositing.
  *
  * Work is coalesced to one evaluation per animation frame, and a new evaluation
  * isn't queued until the previous one finishes, so dragging a slider on a huge
@@ -69,10 +150,13 @@ interface WorkTexture {
 export class Renderer {
   readonly adapterInfo: string;
 
-  private source: GPUTexture | null = null;
-  private work: [WorkTexture, WorkTexture] | null = null;
-  private result: WorkTexture | null = null;
-  private ops: readonly OpInstance[] = [];
+  private sources = new Map<string, Source>();
+  /** Bumped when pixels behind an existing source id change, to drop caches. */
+  private epoch = 0;
+  private scene: Scene = { canvas: null, root: { kind: "group", id: "root", name: "", visible: true, opacity: 1, blend: "normal", ops: [], children: [] } };
+  private result: Rendered | null = null;
+  private layerCache = new Map<string, LayerCache>();
+  private groupCache = new Map<string, GroupCache>();
   private view: View = { zoom: 1, cx: 0, cy: 0 };
   private output: OutputTransform = identityOutput(1, 1);
   private showOriginal = false;
@@ -85,14 +169,19 @@ export class Renderer {
   private readonly opLayout: GPUBindGroupLayout;
   /** One pipeline per pass of each op. */
   private readonly opPipelines = new Map<string, GPUComputePipeline[]>();
-  /** Reduced-size textures for scaled passes of multi-pass ops, two per size. */
+  /** Scratch textures by size, two per size: ping-pong for op chains and compositing. */
   private scratch = new Map<string, [GPUTexture, GPUTexture]>();
-  private scratchViews = new WeakMap<GPUTexture, GPUTextureView>();
+  private usedScratch = new Set<string>();
+  private views = new WeakMap<GPUTexture, GPUTextureView>();
   /** Op passes dispatched by the latest evaluation (for the self-test). */
   lastOpPasses = 0;
+  /** Layers composited by the latest evaluation (for the self-test). */
+  lastComposites = 0;
   private readonly importPipeline: GPUComputePipeline;
   private readonly outputPipeline: GPUComputePipeline;
+  private readonly compositePipeline: GPUComputePipeline;
   private readonly mipPipeline: GPURenderPipeline;
+  private readonly srgbMipPipeline: GPURenderPipeline;
   private readonly displayPipeline: GPURenderPipeline;
   private readonly paramBuffers = new Map<string, GPUBuffer>();
   private readonly emptyParams: GPUBuffer;
@@ -101,6 +190,8 @@ export class Renderer {
   private readonly viewBuffer: GPUBuffer;
   private readonly linearSampler: GPUSampler;
   private readonly crispSampler: GPUSampler;
+  /** Uniform buffers of the previous evaluation's composites, destroyed once it's done. */
+  private pendingBuffers: GPUBuffer[] = [];
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     if (!navigator.gpu) throw new Error("WebGPU is not available in this window.");
@@ -157,6 +248,7 @@ export class Renderer {
     }
     this.importPipeline = compute("import", IMPORT_SHADER, opPipelineLayout);
     this.outputPipeline = compute("output", OUTPUT_SHADER, "auto");
+    this.compositePipeline = compute("composite", COMPOSITE_SHADER, "auto");
 
     const render = (label: string, code: string, targetFormat: GPUTextureFormat) => {
       const module = this.shaderModule(label, code);
@@ -168,6 +260,7 @@ export class Renderer {
       });
     };
     this.mipPipeline = render("mip", MIP_SHADER, WORK_FORMAT);
+    this.srgbMipPipeline = render("mip srgb", MIP_SHADER, "rgba8unorm-srgb");
     this.displayPipeline = render("display", DISPLAY_SHADER, format);
 
     const uniform = (size: number) =>
@@ -199,54 +292,91 @@ export class Renderer {
 
   // ── Inputs ────────────────────────────────────────────────────────────────
 
+  /** Canvas size, once there's a canvas. */
   get imageSize(): { width: number; height: number } | null {
-    return this.source ? { width: this.source.width, height: this.source.height } : null;
+    return this.scene.canvas;
   }
 
-  /** Size of what's displayed and exported: the source after the output transform. */
+  /** Size of what's displayed and exported: the canvas after the output transform. */
   get outputSize(): { width: number; height: number } | null {
-    return this.source ? { width: this.output.width, height: this.output.height } : null;
+    return this.scene.canvas ? { width: this.output.width, height: this.output.height } : null;
   }
 
-  setImage(bitmap: ImageBitmap) {
+  hasSource(id: string): boolean {
+    return this.sources.has(id);
+  }
+
+  /** Upload pixels under `id`. Replacing an existing id's pixels invalidates cached results. */
+  addSource(id: string, bitmap: ImageBitmap | ImageData) {
     const { width, height } = bitmap;
     const max = this.device.limits.maxTextureDimension2D;
     if (width > max || height > max) {
       throw new Error(`Image is ${width}×${height}; this GPU supports up to ${max}px per side.`);
     }
-    this.source?.destroy();
-    this.work?.forEach((w) => w.texture.destroy());
-    this.releaseScratch(new Set());
-
-    this.source = this.device.createTexture({
-      label: "source",
+    const old = this.sources.get(id);
+    if (old) {
+      old.texture.destroy();
+      this.epoch++;
+    }
+    const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+    const texture = this.device.createTexture({
+      label: `source ${id}`,
       size: [width, height],
       format: "rgba8unorm",
+      viewFormats: ["rgba8unorm-srgb"],
+      mipLevelCount,
       usage:
         GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: this.source }, [
+    if (bitmap instanceof ImageData) {
+      this.device.queue.writeTexture({ texture }, bitmap.data, { bytesPerRow: width * 4 }, [width, height]);
+    } else {
+      this.device.queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [width, height]);
+    }
+    // sRGB-aware mips: each level is filtered in linear light from the one above.
+    const levels = Array.from({ length: mipLevelCount }, (_, i) =>
+      texture.createView({ format: "rgba8unorm-srgb", baseMipLevel: i, mipLevelCount: 1 }),
+    );
+    const encoder = this.device.createCommandEncoder();
+    this.encodeMips(encoder, levels, this.srgbMipPipeline);
+    this.device.queue.submit([encoder.finish()]);
+    this.sources.set(id, {
+      texture,
+      raw: texture.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+      srgb: texture.createView({ format: "rgba8unorm-srgb" }),
       width,
       height,
-    ]);
-    this.work = [this.createWorkTexture(width, height, "A"), this.createWorkTexture(width, height, "B")];
-    this.result = null;
-    this.output = identityOutput(width, height);
+    });
     this.chainDirty = true;
     this.schedule();
   }
 
-  /** Crop/rotation applied after the op chain, for both display and export. */
+  /** Forget every source and cached result (e.g. before opening a new document). */
+  clearSources() {
+    for (const s of this.sources.values()) s.texture.destroy();
+    this.sources.clear();
+    this.dropCaches(new Set());
+    this.epoch++;
+    this.result = null;
+  }
+
+  setScene(scene: Scene) {
+    if (scene.root === this.scene.root && scene.canvas === this.scene.canvas) return;
+    const resized =
+      scene.canvas?.width !== this.scene.canvas?.width || scene.canvas?.height !== this.scene.canvas?.height;
+    this.scene = scene;
+    if (resized) {
+      this.output = scene.canvas ? identityOutput(scene.canvas.width, scene.canvas.height) : identityOutput(1, 1);
+      this.dropCaches(new Set());
+    }
+    this.chainDirty = true;
+    this.schedule();
+  }
+
+  /** Crop/rotation applied after compositing, for both display and export. */
   setOutput(output: OutputTransform) {
     this.output = output;
     this.displayDirty = true;
-    this.schedule();
-  }
-
-  setOps(ops: readonly OpInstance[]) {
-    if (ops === this.ops) return;
-    this.ops = ops;
-    this.chainDirty = true;
     this.schedule();
   }
 
@@ -254,7 +384,7 @@ export class Renderer {
     return this.showOriginal;
   }
 
-  /** While on, the op chain is skipped on screen and the unadjusted image is shown. Export ignores it. */
+  /** While on, every op is skipped on screen and the unadjusted image is shown. Export ignores it. */
   setShowOriginal(on: boolean) {
     if (on === this.showOriginal) return;
     this.showOriginal = on;
@@ -286,8 +416,8 @@ export class Renderer {
     this.frameRequested = false;
     const encoder = this.device.createCommandEncoder();
     let ranChain = false;
-    if (this.chainDirty && !this.chainBusy && this.source) {
-      this.encodeChain(encoder);
+    if (this.chainDirty && !this.chainBusy && this.scene.canvas) {
+      this.encodeScene(encoder);
       ranChain = true;
     }
     if (this.displayDirty || ranChain) {
@@ -304,11 +434,11 @@ export class Renderer {
     }
   }
 
-  /** Evaluate the op stack now and resolve when the GPU has finished. Returns elapsed ms. */
+  /** Evaluate the scene now and resolve when the GPU has finished. Returns elapsed ms. */
   async flush(): Promise<number> {
     const t0 = performance.now();
     const encoder = this.device.createCommandEncoder();
-    if (this.source) this.encodeChain(encoder);
+    if (this.scene.canvas) this.encodeScene(encoder);
     this.device.queue.submit([encoder.finish()]);
     await this.device.queue.onSubmittedWorkDone();
     this.displayDirty = true;
@@ -316,12 +446,12 @@ export class Renderer {
     return performance.now() - t0;
   }
 
-  // ── GPU passes ────────────────────────────────────────────────────────────
+  // ── Textures ──────────────────────────────────────────────────────────────
 
-  private createWorkTexture(width: number, height: number, label: string): WorkTexture {
-    const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  private createWorkTexture(width: number, height: number, label: string, mips: boolean): WorkTexture {
+    const mipLevelCount = mips ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1;
     const texture = this.device.createTexture({
-      label: `work ${label}`,
+      label,
       size: [width, height],
       format: WORK_FORMAT,
       mipLevelCount,
@@ -329,12 +459,65 @@ export class Renderer {
         GPUTextureUsage.TEXTURE_BINDING |
         GPUTextureUsage.STORAGE_BINDING |
         GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.COPY_SRC,
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.COPY_DST,
     });
     const levels = Array.from({ length: mipLevelCount }, (_, i) =>
       texture.createView({ baseMipLevel: i, mipLevelCount: 1 }),
     );
     return { texture, level0: levels[0], levels, all: texture.createView() };
+  }
+
+  private viewOf(t: GPUTexture): GPUTextureView {
+    let v = this.views.get(t);
+    if (!v) this.views.set(t, (v = t.createView()));
+    return v;
+  }
+
+  /** Two scratch textures of this size, kept until an evaluation stops using the size. */
+  private scratchPair(width: number, height: number): [GPUTexture, GPUTexture] {
+    const key = `${width}x${height}`;
+    this.usedScratch.add(key);
+    let pair = this.scratch.get(key);
+    if (!pair) {
+      const make = (label: string) =>
+        this.device.createTexture({
+          label: `scratch ${key} ${label}`,
+          size: [width, height],
+          format: WORK_FORMAT,
+          usage:
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.STORAGE_BINDING |
+            GPUTextureUsage.RENDER_ATTACHMENT |
+            GPUTextureUsage.COPY_SRC,
+        });
+      pair = [make("A"), make("B")];
+      this.scratch.set(key, pair);
+    }
+    return pair;
+  }
+
+  private releaseUnusedScratch() {
+    for (const [key, pair] of this.scratch) {
+      if (this.usedScratch.has(key)) continue;
+      pair.forEach((t) => t.destroy());
+      this.scratch.delete(key);
+    }
+    this.usedScratch.clear();
+  }
+
+  /** Destroy cached results for layers not in `keep` (GPU work in flight finishes first). */
+  private dropCaches(keep: Set<string>) {
+    for (const [id, c] of this.layerCache) {
+      if (keep.has(id)) continue;
+      c.result?.texture.destroy();
+      this.layerCache.delete(id);
+    }
+    for (const [id, c] of this.groupCache) {
+      if (keep.has(id)) continue;
+      c.result?.texture.destroy();
+      this.groupCache.delete(id);
+    }
   }
 
   private paramBuffer(op: OpInstance): GPUBuffer {
@@ -384,6 +567,8 @@ export class Renderer {
     return lut.view;
   }
 
+  // ── Evaluation ────────────────────────────────────────────────────────────
+
   private dispatch(
     encoder: GPUCommandEncoder,
     pipeline: GPUComputePipeline,
@@ -412,36 +597,39 @@ export class Renderer {
     pass.end();
   }
 
-  private encodeChain(encoder: GPUCommandEncoder) {
-    if (!this.source || !this.work) return;
-    const { width, height } = this.source;
-    let [cur, next] = this.work;
-    this.dispatch(
-      encoder,
-      this.importPipeline,
-      this.source.createView(),
-      this.emptyParams,
-      cur.level0,
-      width,
-      height,
-    );
-    const usedScratch = new Set<string>();
-    this.lastOpPasses = 0;
-    for (const op of this.showOriginal ? [] : this.ops) {
-      if (!op.enabled) continue;
-      const pipelines = this.opPipelines.get(op.opId);
-      if (!pipelines) continue;
+  /** Ops that change pixels (enabled, not all at defaults), unless showing the original. */
+  private activeOps(ops: readonly OpInstance[]): OpInstance[] {
+    if (this.showOriginal) return [];
+    return ops.filter((op) => {
+      if (!op.enabled || !this.opPipelines.has(op.opId)) return false;
+      // Ops at their defaults leave the image unchanged (a rule of the op contract).
+      return !getOp(op.opId).params.every((p) => paramEquals(op.params[p.key] ?? p.default, p.default));
+    });
+  }
+
+  /**
+   * Run `ops` over `input` (width × height) and leave the result in `target`
+   * (same size, level 0). Intermediate passes ping-pong through scratch textures.
+   */
+  private encodeOps(
+    encoder: GPUCommandEncoder,
+    ops: OpInstance[],
+    input: GPUTextureView,
+    target: WorkTexture,
+    width: number,
+    height: number,
+  ) {
+    const [a, b] = this.scratchPair(width, height);
+    const full: [GPUTextureView, GPUTextureView] = [this.viewOf(a), this.viewOf(b)];
+    let cur = input;
+    for (const op of ops) {
       const def = getOp(op.opId);
-      // Ops at their defaults leave the image unchanged (a rule of the op contract),
-      // so skip them: the sidebar always holds every adjustment, mostly untouched.
-      if (def.params.every((p) => paramEquals(op.params[p.key] ?? p.default, p.default))) continue;
+      const pipelines = this.opPipelines.get(op.opId)!;
       const params = this.paramBuffer(op);
       const lut = this.curveLut(op);
       const passes = opPasses(def);
-      // Each pass reads the previous one's output. Full-size passes ping-pong between
-      // the two work textures (the op's input is no longer needed after the first
-      // pass); scaled passes use a pair of scratch textures of their size.
-      let input = cur.level0;
+      // Each pass reads the previous one's output. Full-size passes alternate between
+      // the two full-size scratch textures; scaled passes use a pair of their size.
       const active = passes.flatMap((pass, i) => (pass.skip?.(op.params) ? [] : [i]));
       active.forEach((i, n) => {
         const pass = passes[i];
@@ -451,69 +639,37 @@ export class Renderer {
         let w = width;
         let h = height;
         if (scale === 1) {
-          output = input === cur.level0 ? next.level0 : cur.level0;
+          output = cur === full[0] ? full[1] : full[0];
         } else {
           w = Math.ceil(width / scale);
           h = Math.ceil(height / scale);
-          const pair = this.scratchPair(w, h);
-          usedScratch.add(`${w}x${h}`);
-          output = input === pair[0] ? pair[1] : pair[0];
+          const [sa, sb] = this.scratchPair(w, h).map((t) => this.viewOf(t));
+          output = cur === sa ? sb : sa;
         }
-        this.dispatch(encoder, pipelines[i], input, params, output, w, h, lut);
+        this.dispatch(encoder, pipelines[i], cur, params, output, w, h, lut);
         this.lastOpPasses++;
-        input = output;
+        cur = output;
       });
-      if (input === next.level0) [cur, next] = [next, cur];
     }
-    this.releaseScratch(usedScratch);
-    this.generateMips(encoder, cur);
-    this.result = cur;
-    this.chainDirty = false;
+    encoder.copyTextureToTexture(
+      { texture: cur === full[0] ? a : b },
+      { texture: target.texture },
+      [width, height],
+    );
   }
 
-  private scratchPair(width: number, height: number): [GPUTextureView, GPUTextureView] {
-    const key = `${width}x${height}`;
-    let pair = this.scratch.get(key);
-    if (!pair) {
-      const make = (label: string) =>
-        this.device.createTexture({
-          label: `scratch ${key} ${label}`,
-          size: [width, height],
-          format: WORK_FORMAT,
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-        });
-      pair = [make("A"), make("B")];
-      this.scratch.set(key, pair);
-    }
-    const view = (t: GPUTexture) => {
-      let v = this.scratchViews.get(t);
-      if (!v) this.scratchViews.set(t, (v = t.createView()));
-      return v;
-    };
-    return [view(pair[0]), view(pair[1])];
-  }
-
-  /** Free scratch textures that the latest evaluation didn't use (GPU work in flight finishes first). */
-  private releaseScratch(keep: Set<string>) {
-    for (const [key, pair] of this.scratch) {
-      if (keep.has(key)) continue;
-      pair.forEach((t) => t.destroy());
-      this.scratch.delete(key);
-    }
-  }
-
-  private generateMips(encoder: GPUCommandEncoder, work: WorkTexture) {
-    for (let i = 1; i < work.levels.length; i++) {
+  private encodeMips(encoder: GPUCommandEncoder, levels: GPUTextureView[], pipeline: GPURenderPipeline) {
+    for (let i = 1; i < levels.length; i++) {
       const pass = encoder.beginRenderPass({
-        colorAttachments: [{ view: work.levels[i], loadOp: "clear", storeOp: "store" }],
+        colorAttachments: [{ view: levels[i], loadOp: "clear", storeOp: "store" }],
       });
-      pass.setPipeline(this.mipPipeline);
+      pass.setPipeline(pipeline);
       pass.setBindGroup(
         0,
         this.device.createBindGroup({
-          layout: this.mipPipeline.getBindGroupLayout(0),
+          layout: pipeline.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: work.levels[i - 1] },
+            { binding: 0, resource: levels[i - 1] },
             { binding: 1, resource: this.linearSampler },
           ],
         }),
@@ -522,6 +678,215 @@ export class Renderer {
       pass.end();
     }
   }
+
+  /** An image layer: its source, with its ops applied (cached). */
+  private renderImage(encoder: GPUCommandEncoder, layer: ImageLayer): Rendered | null {
+    const source = this.sources.get(layer.source.id);
+    if (!source) return null;
+    const ops = this.activeOps(layer.ops);
+    const cached = this.layerCache.get(layer.id);
+    if (
+      cached &&
+      cached.ops === layer.ops &&
+      cached.sourceId === layer.source.id &&
+      cached.epoch === this.epoch &&
+      cached.showOriginal === this.showOriginal
+    ) {
+      return cached.rendered;
+    }
+    const { width, height } = source;
+    let result = cached?.result ?? null;
+    let rendered: Rendered;
+    if (!ops.length) {
+      result?.texture.destroy();
+      result = null;
+      rendered = { view: source.srgb, width, height, levels: source.texture.mipLevelCount };
+    } else {
+      if (!result || result.texture.width !== width || result.texture.height !== height) {
+        result?.texture.destroy();
+        result = this.createWorkTexture(width, height, `layer ${layer.id}`, true);
+      }
+      const [a] = this.scratchPair(width, height);
+      // Import the 8-bit source into linear float, then run the ops.
+      const importTarget = this.viewOf(a);
+      this.dispatch(encoder, this.importPipeline, source.raw, this.emptyParams, importTarget, width, height);
+      this.encodeOps(encoder, ops, importTarget, result, width, height);
+      this.encodeMips(encoder, result.levels, this.mipPipeline);
+      rendered = { view: result.all, width, height, levels: result.levels.length };
+    }
+    this.layerCache.set(layer.id, {
+      ops: layer.ops,
+      sourceId: layer.source.id,
+      epoch: this.epoch,
+      showOriginal: this.showOriginal,
+      result,
+      rendered,
+    });
+    return rendered;
+  }
+
+  /** A child as a parent sees it, or null if it draws nothing. */
+  private renderLayer(encoder: GPUCommandEncoder, layer: Layer, isRoot = false): Rendered | null {
+    return layer.kind === "image" ? this.renderImage(encoder, layer) : this.renderGroup(encoder, layer, isRoot);
+  }
+
+  /** A child image layer that exactly fills the canvas, 1:1, fully opaque in effect. */
+  private isPassThrough(group: GroupLayer, canvas: { width: number; height: number }): ImageLayer | null {
+    const visible = group.children.filter((c) => c.visible && c.opacity > 0);
+    if (visible.length !== 1 || this.activeOps(group.ops).length) return null;
+    const only = visible[0];
+    if (only.kind !== "image" || only.opacity !== 1 || only.blend !== "normal") return null;
+    const { width, height } = only.source;
+    const t = only.transform;
+    const fills = width === canvas.width && height === canvas.height && t.x === width / 2 && t.y === height / 2;
+    return fills && isExact(t, width, height) ? only : null;
+  }
+
+  /** A group: its visible children composited, then its ops (cached by node identity). */
+  private renderGroup(encoder: GPUCommandEncoder, group: GroupLayer, isRoot: boolean): Rendered | null {
+    const canvas = this.scene.canvas!;
+    const cached = this.groupCache.get(group.id);
+    if (cached && cached.node === group && cached.epoch === this.epoch && cached.showOriginal === this.showOriginal) {
+      return cached.rendered;
+    }
+
+    // Fast path: a single photo filling the canvas needs no compositing at all.
+    const passThrough = this.isPassThrough(group, canvas);
+    if (passThrough) {
+      const rendered = this.renderImage(encoder, passThrough);
+      if (rendered) {
+        cached?.result?.texture.destroy();
+        this.groupCache.set(group.id, {
+          node: group,
+          epoch: this.epoch,
+          showOriginal: this.showOriginal,
+          result: null,
+          rendered,
+        });
+        return rendered;
+      }
+    }
+
+    // Render children first (recursively) so the scratch textures are free for compositing.
+    const children = group.children
+      .filter((c) => c.visible && c.opacity > 0)
+      .map((c) => ({ layer: c, rendered: this.renderLayer(encoder, c) }))
+      .filter((c): c is { layer: Layer; rendered: Rendered } => !!c.rendered);
+
+    const { width, height } = canvas;
+    let result = cached?.result ?? null;
+    if (!result || result.texture.width !== width || result.texture.height !== height) {
+      result?.texture.destroy();
+      result = this.createWorkTexture(width, height, `group ${group.id}`, isRoot);
+    }
+
+    // Composite bottom to top, ping-ponging between scratch textures (starting transparent).
+    const [a, b] = this.scratchPair(width, height);
+    const clear = encoder.beginRenderPass({
+      colorAttachments: [{ view: this.viewOf(a), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
+    });
+    clear.end();
+    let below = a;
+    children.forEach(({ layer, rendered }) => {
+      const dst = below === a ? b : a;
+      this.encodeComposite(encoder, layer, rendered, this.viewOf(below), this.viewOf(dst));
+      below = dst;
+    });
+
+    const ops = this.activeOps(group.ops);
+    if (ops.length) {
+      this.encodeOps(encoder, ops, this.viewOf(below), result, width, height);
+    } else {
+      encoder.copyTextureToTexture({ texture: below }, { texture: result.texture }, [width, height]);
+    }
+    if (isRoot) this.encodeMips(encoder, result.levels, this.mipPipeline);
+
+    const rendered = { view: isRoot ? result.all : result.level0, width, height, levels: result.levels.length };
+    this.groupCache.set(group.id, { node: group, epoch: this.epoch, showOriginal: this.showOriginal, result, rendered });
+    return rendered;
+  }
+
+  private encodeComposite(
+    encoder: GPUCommandEncoder,
+    layer: Layer,
+    rendered: Rendered,
+    below: GPUTextureView,
+    dst: GPUTextureView,
+  ) {
+    const canvas = this.scene.canvas!;
+    // Groups are already in canvas space; image layers are placed by their transform.
+    const t: Transform =
+      layer.kind === "image"
+        ? layer.transform
+        : { x: canvas.width / 2, y: canvas.height / 2, scaleX: 1, scaleY: 1, rotation: 0 };
+    const m = canvasToLayer(t, rendered.width, rendered.height);
+    const exact = isExact(t, rendered.width, rendered.height);
+    // Minifying: read the mip level that matches the shrink.
+    const shrink = 1 / Math.min(Math.abs(t.scaleX), Math.abs(t.scaleY));
+    const lod = Math.min(Math.max(0, Math.log2(shrink)), rendered.levels - 1);
+    const edge = Math.min(Math.abs(t.scaleX), Math.abs(t.scaleY));
+    // Each composite in one submission needs its own uniform buffer.
+    const buffer = this.device.createBuffer({ size: 16 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(
+      buffer,
+      0,
+      new Float32Array([
+        ...m,
+        rendered.width,
+        rendered.height,
+        layer.opacity,
+        blendModeIndex(layer.blend),
+        lod,
+        exact ? 1 : 0,
+        edge,
+        0,
+        0,
+        0,
+      ]),
+    );
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.compositePipeline);
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: this.compositePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: below },
+          { binding: 1, resource: rendered.view },
+          { binding: 2, resource: this.linearSampler },
+          { binding: 3, resource: dst },
+          { binding: 4, resource: { buffer } },
+        ],
+      }),
+    );
+    pass.dispatchWorkgroups(Math.ceil(canvas.width / 8), Math.ceil(canvas.height / 8));
+    pass.end();
+    this.lastComposites++;
+    this.pendingBuffers.push(buffer);
+  }
+
+  private encodeScene(encoder: GPUCommandEncoder) {
+    this.lastOpPasses = 0;
+    this.lastComposites = 0;
+    // Uniform buffers from the previous evaluation are no longer in use once it's submitted.
+    const done = this.pendingBuffers;
+    this.pendingBuffers = [];
+    this.device.queue.onSubmittedWorkDone().then(() => done.forEach((b) => b.destroy()));
+
+    this.result = this.renderLayer(encoder, this.scene.root, true);
+    // Forget results for layers no longer in the tree.
+    const keep = new Set<string>();
+    const visit = (l: Layer) => {
+      keep.add(l.id);
+      if (l.kind === "group") l.children.forEach(visit);
+    };
+    visit(this.scene.root);
+    this.dropCaches(keep);
+    this.releaseUnusedScratch();
+    this.chainDirty = false;
+  }
+
+  // ── Display ───────────────────────────────────────────────────────────────
 
   private encodeDisplay(encoder: GPUCommandEncoder) {
     const target = this.context.getCurrentTexture();
@@ -535,7 +900,8 @@ export class Renderer {
         },
       ],
     });
-    if (this.result && this.source) {
+    const canvas = this.scene.canvas;
+    if (this.result && canvas) {
       const scale = this.view.zoom * window.devicePixelRatio;
       const { width, height, toSource, clip } = this.output;
       this.device.queue.writeBuffer(
@@ -552,8 +918,8 @@ export class Renderer {
           clip ? 1 : 0,
           ...BACKGROUND,
           ...toSource,
-          this.source.width,
-          this.source.height,
+          canvas.width,
+          canvas.height,
         ]),
       );
       pass.setPipeline(this.displayPipeline);
@@ -562,7 +928,7 @@ export class Renderer {
         this.device.createBindGroup({
           layout: this.displayPipeline.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: this.result.all },
+            { binding: 0, resource: this.result.view },
             { binding: 1, resource: scale >= NEAREST_ABOVE_SCALE ? this.crispSampler : this.linearSampler },
             { binding: 2, resource: { buffer: this.viewBuffer } },
           ],
@@ -576,11 +942,11 @@ export class Renderer {
   // ── Export ────────────────────────────────────────────────────────────────
 
   /**
-   * Render the current document through the output transform as sRGB 8-bit RGBA,
-   * optionally resized to `size` (box-filtered when shrinking).
+   * Render the current document through the output transform as sRGB 8-bit RGBA
+   * (straight alpha), optionally resized to `size` (box-filtered when shrinking).
    */
   async exportRGBA(size?: { width: number; height: number }): Promise<RGBAImage> {
-    if (!this.source) throw new Error("No image to export.");
+    if (!this.scene.canvas) throw new Error("No image to export.");
     const width = size?.width ?? this.output.width;
     const height = size?.height ?? this.output.height;
     // Resizing scales the output grid: one new pixel covers sx × sy output pixels.
@@ -592,16 +958,17 @@ export class Renderer {
     // Export is always the edited image, even while the original is being shown.
     const showOriginal = this.showOriginal;
     this.showOriginal = false;
-    if (showOriginal || this.chainDirty || !this.result) this.encodeChain(encoder);
+    if (showOriginal || this.chainDirty || !this.result) this.encodeScene(encoder);
     this.showOriginal = showOriginal;
-    const result = this.result!;
+    const result = this.result;
+    if (!result) throw new Error("Nothing to export.");
     const params = this.device.createBuffer({
       size: 8 * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     const { taps, level } = downsampleTaps(
       Math.max(Math.hypot(toSource[0], toSource[1]), Math.hypot(toSource[2], toSource[3])),
-      result.levels.length - 1,
+      result.levels - 1,
     );
     this.device.queue.writeBuffer(params, 0, new Float32Array([...toSource, taps, level]));
 
@@ -617,7 +984,7 @@ export class Renderer {
       this.device.createBindGroup({
         layout: this.outputPipeline.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: result.all },
+          { binding: 0, resource: result.view },
           { binding: 1, resource: out.createView() },
           { binding: 2, resource: { buffer: params } },
         ],

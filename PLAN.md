@@ -69,19 +69,20 @@ Output is usually a square cover (around 3000×3000). Input is usually iPhone ph
 - **Known slow spot:** encoding 48 MP takes 2 s for PNG and 4 s for JPEG. A 3000×3000 cover is much faster. If it bothers me, switch to macOS ImageIO or a faster JPEG crate.
 - **Known shortcut:** iPhone photos are Display P3 but get converted to sRGB on load. Wide-gamut color can come later.
 
-### 🛴 Scooter: "Red Cedar, minus the text"
-- Non-destructive adjustment stack: add, reorder, toggle
-- Undo and redo
-- Crop (including a square preset), rotate, resize on export
-- Blur, exposure, temperature and tint, curves
-- Eyedropper
+### 🛴 Scooter: "Red Cedar, minus the text" (done 2026-12-06)
+- Undo and redo, hold `\` to compare with the original
+- Crop (Free, Original, Square), rotate 90°, straighten, export size
+- Exposure, white balance, shadows and highlights, blur, curves
+- Changed from the original plan: no add/reorder UI for adjustments, since every layer carries a fixed list. The eyedropper moved to the bike stage.
 
 ### 🚲 Bike: "Monolith"
-- Multiple image layers: move, scale, rotate
-- Layer opacity and blend modes
+- **Layers foundation (done):** a layer tree where every layer and group has its own adjustments, opacity, blend mode and visibility, and "Whole image" is the root group. Group and ungroup, drag to reorder, a new blank canvas (⌘N). This replaced Affinity-style adjustment layers. Groups give the same control with a simpler model (see the decision below).
+- Add an image as a layer; move, scale and rotate it; duplicate a layer (for the echo effect)
 - Text layers: font, size, tracking, color, gradient fill
-- Duplicate a layer (for the echo effect)
-- Save and open projects (`.imglab`, a zip of JSON and PNGs)
+- The full set of blend modes, plus the eyedropper
+- Save and open projects (`.imglab`)
+
+**Decision: groups instead of adjustment layers.** An adjustment layer that affects everything below it is the same as a group around those layers with the adjustment on the group. What we give up: in Photoshop each adjustment has its own opacity, blend mode and mask (per-adjustment opacity and blend can be added later; masks come with the motorbike stage), and changing scope is one drag rather than regrouping. Blend modes inside a group only blend with the group's other contents. A "pass-through" group option would fix that if it ever matters.
 
 ### 🏍️ Motorbike: "The Sum" and "Normal Folk"
 - Brush and eraser (pressure-sensitive later)

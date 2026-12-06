@@ -1,13 +1,13 @@
 import { expect, it } from "vitest";
 import { editor } from "../app/editor";
-import { emptyDocument, withImage } from "../doc/document";
+import { documentFromImage } from "../doc/document";
 import { docStore } from "../doc/store";
 import "./crop.tool";
 
 const crop = () => docStore.get().geometry.crop;
 
 it("undo while cropping updates the draft instead of being overwritten by it", () => {
-  docStore.reset(withImage(emptyDocument(), { id: "a", name: "a.jpg", width: 100, height: 50 }));
+  docStore.reset(documentFromImage({ id: "a", name: "a.jpg", width: 100, height: 50 }));
 
   // Crop to the left square and apply it by leaving the tool.
   editor.activeTool.set("crop");
