@@ -9,7 +9,9 @@ import {
   corners,
   handlePoint,
   layerAt,
+  invert,
   layerBox,
+  resizeCursor,
   rotateTransform,
   scaleTransform,
   type LayerBox,
@@ -70,14 +72,6 @@ const HANDLES: ScaleHandle[] = [
   { hx: -1, hy: 1 },
   { hx: -1, hy: 0 },
 ];
-
-const RESIZE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"];
-
-/** The resize cursor closest to the direction from `from` to `to` on screen. */
-function resizeCursor(from: Point, to: Point): string {
-  const deg = (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
-  return RESIZE_CURSORS[((Math.round(deg / 45) % 4) + 4) % 4];
-}
 
 const ROTATE_CURSOR =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>" +
@@ -202,6 +196,9 @@ function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBo
   };
 
   const handles = HANDLES.map((hd) => ({ hd, p: view(handlePoint(t, w, h, hd)) }));
+  // Canvas → screen directions go through the output transform's inverse (quarter turns, straighten).
+  const toSource = editor.currentOutput()?.toSource;
+  const canvasToScreen = toSource ? invert(toSource) : undefined;
   const isCorner = (hd: ScaleHandle) => hd.hx !== 0 && hd.hy !== 0;
   return (
     <>
@@ -230,7 +227,7 @@ function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBo
           y={p.y - HANDLE_SIZE / 2}
           width={HANDLE_SIZE}
           height={HANDLE_SIZE}
-          style={{ cursor: resizeCursor(centre, p) }}
+          style={{ cursor: resizeCursor(hd, t.rotation, canvasToScreen) }}
           onPointerDown={(e) => startScale(e, hd)}
         />
       ))}

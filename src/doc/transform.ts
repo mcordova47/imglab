@@ -105,9 +105,11 @@ const MIN_SIZE = 1;
 
 /**
  * Drag handle `h` of a layer that started at `start` to canvas point `p`, keeping
- * the opposite side (or corner) fixed. Corners scale proportionally unless `free`;
- * edges scale one axis. Flips (negative scales) are kept; dragging past the
- * opposite side stops at a minimum size rather than flipping.
+ * the opposite side (or corner) fixed. Corners scale proportionally, edges one
+ * axis; `shift` swaps that: corners scale freely, and edges keep the aspect ratio
+ * by scaling the other axis by the same factor about the centre line. Flips
+ * (negative scales) are kept; dragging past the opposite side stops at a minimum
+ * size rather than flipping.
  */
 export function scaleTransform(
   start: Transform,
@@ -115,7 +117,7 @@ export function scaleTransform(
   h: number,
   handle: ScaleHandle,
   p: Point,
-  free: boolean,
+  shift: boolean,
 ): Transform {
   const cos = Math.cos(rad(start.rotation));
   const sin = Math.sin(rad(start.rotation));
@@ -129,13 +131,18 @@ export function scaleTransform(
   // Extent from the fixed side to the pointer, per axis.
   let nw = handle.hx ? handle.hx * lx + W / 2 : W;
   let nh = handle.hy ? handle.hy * ly + H / 2 : H;
-  if (handle.hx && handle.hy && !free) {
+  const corner = !!handle.hx && !!handle.hy;
+  const kMin = Math.max(MIN_SIZE / W, MIN_SIZE / H);
+  if (corner && !shift) {
     // Proportional: project the pointer onto the diagonal through the fixed corner.
-    const k = (nw * W + nh * H) / (W * W + H * H);
-    const kMin = Math.max(MIN_SIZE / W, MIN_SIZE / H);
-    const kk = Math.max(kMin, k);
-    nw = W * kk;
-    nh = H * kk;
+    const k = Math.max(kMin, (nw * W + nh * H) / (W * W + H * H));
+    nw = W * k;
+    nh = H * k;
+  } else if (!corner && shift) {
+    // Edge with the aspect kept: the other axis follows, centred (its offset below is 0).
+    const k = Math.max(kMin, handle.hx ? nw / W : nh / H);
+    nw = W * k;
+    nh = H * k;
   } else {
     nw = Math.max(MIN_SIZE, nw);
     nh = Math.max(MIN_SIZE, nh);
@@ -187,6 +194,25 @@ export function handlePoint(t: Transform, w: number, h: number, handle: ScaleHan
   const ox = (handle.hx * w * Math.abs(t.scaleX)) / 2;
   const oy = (handle.hy * h * Math.abs(t.scaleY)) / 2;
   return { x: t.x + cos * ox - sin * oy, y: t.y + sin * ox + cos * oy };
+}
+
+const RESIZE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"];
+
+/**
+ * The resize cursor for a handle. It goes by the handle's nominal direction
+ * (corners at 45°, edges at 0° or 90°, whatever the layer's aspect), turned by
+ * the layer's rotation and then by `canvasToScreen`, the linear part of canvas →
+ * screen (the document's quarter turns and straighten). Handles sit on the box's
+ * sides whatever the flips (see handlePoint), so flips don't change it.
+ */
+export function resizeCursor(handle: ScaleHandle, rotation: number, canvasToScreen: Affine = [1, 0, 0, 1, 0, 0]): string {
+  const cos = Math.cos(rad(rotation));
+  const sin = Math.sin(rad(rotation));
+  const x = cos * handle.hx - sin * handle.hy;
+  const y = sin * handle.hx + cos * handle.hy;
+  const [a, b, c, d] = canvasToScreen;
+  const deg = (Math.atan2(b * x + d * y, a * x + c * y) * 180) / Math.PI;
+  return RESIZE_CURSORS[((Math.round(deg / 45) % 4) + 4) % 4];
 }
 
 /** Centred on the canvas, unrotated and unflipped, scaled to fit inside it. */

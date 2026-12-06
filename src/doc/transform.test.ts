@@ -24,6 +24,7 @@ import {
   invert,
   layerAt,
   layerToCanvas,
+  resizeCursor,
   rotateTransform,
   scaleTransform,
 } from "./transform";
@@ -145,6 +146,42 @@ describe("transform math", () => {
     // An edge scales one axis.
     const edge = scaleTransform(s, 10, 10, { hx: 0, hy: -1 }, { x: 99, y: 35 }, false);
     expect(edge).toMatchObject({ scaleX: 1, scaleY: 2, x: 50, y: 45 });
+    // With Shift, an edge keeps the aspect: the other axis grows too, centred.
+    const locked = scaleTransform(s, 10, 10, { hx: 0, hy: -1 }, { x: 99, y: 35 }, true);
+    expect(locked).toMatchObject({ scaleX: 2, scaleY: 2, x: 50, y: 45 });
+    const wide = scaleTransform({ ...s, scaleX: 2 }, 10, 10, { hx: 1, hy: 0 }, { x: 80, y: 0 }, true);
+    // 20×10 from x 40..60 → right edge to 80: 40 wide, so 20 tall, left edge fixed, y centred.
+    expect(wide).toMatchObject({ scaleX: 4, scaleY: 2, x: 60, y: 50 });
+  });
+
+  it("picks resize cursors by the handle's nominal direction", () => {
+    const corners = [
+      { hx: -1, hy: -1 },
+      { hx: 1, hy: -1 },
+      { hx: 1, hy: 1 },
+      { hx: -1, hy: 1 },
+    ] as const;
+    const upright = ["nwse-resize", "nesw-resize", "nwse-resize", "nesw-resize"];
+    // Upright corners are diagonal whatever the layer's shape (the cursor doesn't depend on size at all).
+    expect(corners.map((c) => resizeCursor(c, 0))).toEqual(upright);
+    expect(resizeCursor({ hx: 1, hy: 0 }, 0)).toBe("ew-resize");
+    expect(resizeCursor({ hx: 0, hy: -1 }, 0)).toBe("ns-resize");
+    // Wide and tall layers: the corner's position is nearly horizontal or vertical from the centre, yet the cursor is diagonal.
+    for (const [w, h] of [[400, 20], [20, 400]]) {
+      const t: Transform = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 };
+      const tr = handlePoint(t, w, h, { hx: 1, hy: -1 });
+      expect(Math.abs(tr.x) / Math.abs(tr.y)).not.toBeCloseTo(1); // far from 45°…
+      expect(resizeCursor({ hx: 1, hy: -1 }, t.rotation)).toBe("nesw-resize"); // …but still diagonal
+    }
+    // Rotated 45°: the right edge points down-right, the top-right corner straight right.
+    expect(resizeCursor({ hx: 1, hy: 0 }, 45)).toBe("nwse-resize");
+    expect(resizeCursor({ hx: 1, hy: -1 }, 45)).toBe("ew-resize");
+    expect(resizeCursor({ hx: 1, hy: 0 }, 90)).toBe("ns-resize");
+    // A document turned 90°: an upright layer's right edge shows as vertical.
+    const g = rotateGeometry({ quarterTurns: 0, straighten: 0, crop: null }, 1, 100, 50);
+    const canvasToScreen = invert(cropOutput(g, 100, 50).toSource);
+    expect(resizeCursor({ hx: 1, hy: 0 }, 0, canvasToScreen)).toBe("ns-resize");
+    expect(resizeCursor({ hx: 1, hy: -1 }, 0, canvasToScreen)).toBe("nwse-resize");
   });
 
   it("scales a rotated, flipped layer along its own axes and keeps the flip", () => {
