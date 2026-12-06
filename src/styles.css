@@ -220,6 +220,7 @@ button.active {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;
+}
 
 /* ── Crop tool ── */
 
@@ -356,7 +357,6 @@ button.active {
   fill: var(--panel);
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
-
 }
 
 .segmented button {
@@ -476,8 +476,16 @@ button.primary {
   white-space: nowrap;
 }
 
+.layer-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
 .layer-row.selected {
   background: rgba(106, 168, 255, 0.22);
+}
+
+.layer-row.selected:hover {
+  background: rgba(106, 168, 255, 0.28);
 }
 
 .layer-row.root .layer-name {
@@ -511,20 +519,40 @@ button.primary {
   text-overflow: ellipsis;
 }
 
-.layer-icon,
-.layer-eye,
 .layer-twisty {
+  flex: none;
   width: 14px;
-  text-align: center;
-  font-size: 11px;
+  height: 14px;
+}
+
+/* Icon-only buttons: no box, just the glyph, brighter on hover. */
+button.icon-button,
+button.icon-button:hover:not(:disabled) {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: none;
+  border: none;
   color: var(--muted);
 }
 
-.layer-eye,
-.layer-twisty {
-  background: none;
-  border: none;
-  padding: 0;
+button.icon-button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.layer-eye {
+  flex: none;
+  margin-left: auto;
+  width: 18px;
+  height: 18px;
+  opacity: 0;
+}
+
+/* The eye shows on hover, on the selected row, and always when the layer is hidden. */
+.layer-row:hover .layer-eye,
+.layer-row.selected .layer-eye,
+.layer-eye.off {
+  opacity: 1;
 }
 
 .layer-rename {
@@ -561,4 +589,10 @@ button.primary {
 .for-layer {
   text-transform: none;
   letter-spacing: 0;
+}
+
+.layer-row .meta {
+  flex: none;
+  padding: 0;
+  font-size: 11px;
 }

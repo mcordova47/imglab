@@ -164,26 +164,18 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
               onPointerDown={(e) => onRowPointerDown(e, layer)}
               onDoubleClick={() => !isRoot && setRenaming(layer.id)}
             >
-              {isRoot ? (
-                <span className="layer-icon">★</span>
-              ) : (
+              {/* Left: expand/collapse for groups, or an empty slot so names line up. */}
+              {layer.kind === "group" && !isRoot ? (
                 <button
-                  className="layer-eye"
-                  title={layer.visible ? "Hide" : "Show"}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => docStore.update((d) => setLayerProps(d, layer.id, { visible: !layer.visible }))}
-                >
-                  {layer.visible ? "●" : "○"}
-                </button>
-              )}
-              {layer.kind === "group" && !isRoot && (
-                <button
-                  className="layer-twisty"
+                  className="icon-button layer-twisty"
+                  title={collapsed.has(layer.id) ? "Expand" : "Collapse"}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => toggleCollapsed(layer.id)}
                 >
-                  {collapsed.has(layer.id) ? "▸" : "▾"}
+                  <Chevron open={!collapsed.has(layer.id)} />
                 </button>
+              ) : (
+                <span className="layer-twisty" />
               )}
               {renaming === layer.id ? (
                 <input
@@ -209,12 +201,57 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
               {!isRoot && layer.blend !== "normal" && (
                 <span className="meta">{BLEND_MODES.find((m) => m.id === layer.blend)?.name}</span>
               )}
+              {/* Right: show/hide. */}
+              {!isRoot && (
+                <button
+                  className={`icon-button layer-eye ${layer.visible ? "" : "off"}`}
+                  title={layer.visible ? "Hide" : "Show"}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => docStore.update((d) => setLayerProps(d, layer.id, { visible: !layer.visible }))}
+                >
+                  <Eye open={layer.visible} />
+                </button>
+              )}
             </div>
           );
         })}
       </div>
       {focused.id !== ROOT_ID && selected.size === 1 && <LayerProps layer={focused} />}
     </section>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
+      <path
+        d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function Eye({ open }: { open: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+      <path
+        d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      {open ? (
+        <circle cx="8" cy="8" r="2" fill="currentColor" />
+      ) : (
+        <path d="M2.5 13.5l11-11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      )}
+    </svg>
   );
 }
 
