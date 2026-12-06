@@ -10,6 +10,7 @@ import {
   type Transform,
 } from "../doc/layers";
 import type { Renderer } from "../render/Renderer";
+import { canvasFamily, canvasFontStatus } from "./fonts";
 
 /**
  * Text layers as pixels. A text layer is laid out and drawn with a Canvas 2D
@@ -80,9 +81,12 @@ const MAX_RASTER = 8192;
 
 export const alignFraction = (align: TextStyle["align"]) => (align === "left" ? 0 : align === "right" ? 1 : 0.5);
 
+/**
+ * The canvas font for a style. A family the canvas can't see by name (one the
+ * user installed) is drawn from its files under an alias; see fonts.ts.
+ */
 export function fontString(s: Pick<TextStyle, "fontFamily" | "fontWeight" | "italic" | "fontSize">): string {
-  const family = s.fontFamily.replace(/["\\]/g, "");
-  return `${s.italic ? "italic " : ""}${s.fontWeight} ${s.fontSize}px "${family}"`;
+  return `${s.italic ? "italic " : ""}${s.fontWeight} ${s.fontSize}px "${canvasFamily(s.fontFamily)}"`;
 }
 
 let measureCtx: OffscreenCanvasRenderingContext2D | null = null;
@@ -111,20 +115,11 @@ const layoutCache = new Map<string, TextLayout>();
 
 /** Lay out a text style (cached; the fill doesn't affect layout). */
 export function layoutText(style: TextStyle): TextLayout {
-  const key = JSON.stringify([
-    style.text,
-    style.fontFamily,
-    style.fontWeight,
-    style.italic,
-    style.fontSize,
-    style.tracking,
-    style.lineHeight,
-    style.align,
-  ]);
+  const font = fontString(style);
+  const key = JSON.stringify([style.text, font, style.tracking, style.lineHeight, style.align]);
   const hit = layoutCache.get(key);
   if (hit) return hit;
   const ctx = measurer();
-  const font = fontString(style);
   ctx.font = font;
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
@@ -261,7 +256,8 @@ export function rasterizeText(style: TextStyle): ImageData {
 
 // ── Keeping the renderer's rasters in step with the document ─────────────────
 
-const uploaded = new WeakMap<Renderer, Set<string>>();
+/** Per renderer: the text rasters uploaded, and the canvas font each was drawn with. */
+const uploaded = new WeakMap<Renderer, Map<string, string>>();
 
 /**
  * Upload a raster for every text layer whose style has none yet, and free rasters
@@ -269,17 +265,21 @@ const uploaded = new WeakMap<Renderer, Set<string>>();
  */
 export function syncTextRasters(renderer: Renderer, root: GroupLayer) {
   let mine = uploaded.get(renderer);
-  if (!mine) uploaded.set(renderer, (mine = new Set()));
+  if (!mine) uploaded.set(renderer, (mine = new Map()));
   const used = new Set<string>();
   for (const l of allLayers(root)) {
     if (l.kind !== "text") continue;
     const id = pixelSourceId(l);
     used.add(id);
-    if (renderer.hasSource(id)) continue;
+    // Starts loading a user-installed family; when it's ready, `canvasFamily`
+    // changes and the raster drawn meanwhile (in a fallback) is redrawn.
+    canvasFontStatus(l.fontFamily);
+    const font = fontString(l);
+    if (renderer.hasSource(id) && mine.get(id) === font) continue;
     renderer.addSource(id, rasterizeText(l));
-    mine.add(id);
+    mine.set(id, font);
   }
-  for (const id of mine) {
+  for (const id of [...mine.keys()]) {
     if (used.has(id)) continue;
     renderer.removeSource(id);
     mine.delete(id);

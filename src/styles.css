@@ -912,3 +912,19 @@ button.icon-toggle.on {
 .text-editor::selection {
   background: rgba(106, 168, 255, 0.35);
 }
+
+.text-warning,
+.text-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.text-warning {
+  color: #ffb27a;
+}
+
+button.icon-toggle:disabled {
+  opacity: 0.35;
+}

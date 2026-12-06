@@ -29,7 +29,8 @@ import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer, RGBAImage } from "../render/Renderer";
 import { moveToolSteps } from "./moveSelftest";
 import { textSession } from "../app/textEditing";
-import { editTextLayer, textRasterSize, transformAt } from "../app/textRaster";
+import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
+import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
 import { getTool } from "../tools/registry";
 
 /**
@@ -438,6 +439,103 @@ async function eyedropperHover(renderer: Renderer): Promise<boolean> {
   return true;
 }
 
+/** Width of `text` as the DOM draws it (the DOM sees every installed font). */
+function domWidth(font: string, text: string): number {
+  const span = document.createElement("span");
+  span.style.cssText = `position:absolute;white-space:pre;font:${font};font-kerning:normal`;
+  span.textContent = text;
+  document.body.appendChild(span);
+  const w = span.getBoundingClientRect().width;
+  span.remove();
+  return w;
+}
+
+/**
+ * Fonts: the installed faces are listed, text is drawn in the font it names (the
+ * raster's layout width matches the DOM's), and a user-installed font — which
+ * WebKit's canvas can't see by name — is loaded and the text redrawn in it.
+ */
+async function checkFonts(renderer: Renderer, output: string): Promise<boolean> {
+  const families = await loadFontFamilies();
+  const times = families.find((f) => f.family === "Times New Roman");
+  log(
+    `selftest: ${families.length} font families; Times New Roman faces: ` +
+      (times?.faces.map((f) => `${f.weight}${f.italic ? "i" : ""}`).join(" ") ?? "missing"),
+  );
+  if (!times?.faces.some((f) => f.weight === 700 && f.italic)) {
+    log("selftest: FAIL the font list should include Times New Roman Bold Italic");
+    return false;
+  }
+  const sample = "Hamburgefonstiv dova";
+  const style = (fontFamily: string, weight = 400): TextStyle => ({
+    text: sample,
+    fontFamily,
+    fontWeight: weight,
+    italic: false,
+    fontSize: 120,
+    tracking: 0,
+    lineHeight: 1.2,
+    align: "left",
+    fill: { kind: "solid", color: "#ffffff" },
+  });
+  const matchesDom = (s: TextStyle) => {
+    const canvasW = layoutText(s).boxWidth;
+    const dom = domWidth(`${s.fontWeight} ${s.fontSize}px "${s.fontFamily}"`, sample);
+    return { canvasW, dom, ok: Math.abs(canvasW - dom) < 1.5 };
+  };
+  const sys = matchesDom(style("Times New Roman"));
+  log(`selftest: Times New Roman width: raster ${sys.canvasW.toFixed(1)}, DOM ${sys.dom.toFixed(1)}`);
+  if (!sys.ok) {
+    log("selftest: FAIL raster text width should match the DOM for a system font");
+    return false;
+  }
+
+  // A font that isn't installed is reported, not silently replaced.
+  canvasFontStatus("No Such Font imglab");
+  await canvasFontsSettled();
+  if (canvasFontStatus("No Such Font imglab") !== "unavailable") {
+    log("selftest: FAIL a missing font should be reported as unavailable");
+    return false;
+  }
+
+  // Families the canvas can't draw by name are the user-installed ones.
+  const userFonts = families.filter((f) => f.faces.some((x) => x.path) && !canvasDraws(f.family));
+  log(
+    `selftest: ${userFonts.length} families the canvas can't draw by name (user-installed or downloaded on demand)` +
+      (userFonts.some((f) => f.family === "Poiret One") ? ", including Poiret One" : ""),
+  );
+  const user = userFonts.find((f) => f.family === "Poiret One") ?? userFonts[0];
+  if (!user) {
+    log("selftest: no user-installed font on this Mac; skipping the user-font check");
+    return true;
+  }
+  const face = nearestFace(user.faces, 400, false);
+  const s = { ...style(user.family, face.weight), italic: face.italic };
+  // Through the document, as a real edit: the first raster may be a fallback while the font loads.
+  const layer = textLayer(s, 0, 0);
+  layer.transform = transformAt(s, { x: 200, y: 400 }, 0);
+  docStore.update((d) => addLayer(d, layer));
+  const statusAtFirst = canvasFontStatus(user.family);
+  await canvasFontsSettled();
+  await renderer.flush();
+  const status = canvasFontStatus(user.family);
+  const u = matchesDom(s);
+  const fallbackW = layoutText(style("Times New Roman", face.weight)).boxWidth;
+  log(
+    `selftest: ${user.family} (${user.faces.map((f) => f.style).join(", ")}): status ${statusAtFirst} → ${status}; ` +
+      `width raster ${u.canvasW.toFixed(1)}, DOM ${u.dom.toFixed(1)}, fallback would be ${fallbackW.toFixed(1)}`,
+  );
+  const exported = await renderer.exportRGBA();
+  await writeImage(output.replace(/(\.[^./]+)?$/, "-user-font$1"), exported);
+  docStore.undo();
+  if (status !== "loaded" || !u.ok || Math.abs(u.canvasW - fallbackW) < 2 || !exported.width) {
+    log(`selftest: FAIL text in the user-installed font ${user.family} isn't drawn in that font`);
+    return false;
+  }
+  log("selftest: fonts OK");
+  return true;
+}
+
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
 
 /**
@@ -521,6 +619,8 @@ async function checkText(renderer: Renderer, cover: RGBAImage, output: string): 
     return false;
   }
   docStore.undo();
+
+  if (!(await checkFonts(renderer, output))) return false;
 
   // Typing on the canvas through the text tool: click, type, Esc → one undo step.
   const tool = getTool("text");

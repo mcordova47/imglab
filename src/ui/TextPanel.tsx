@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { fontFamilies, loadFontFamilies } from "../app/fonts";
+import {
+  canvasFontsChanged,
+  canvasFontStatus,
+  fontFamilies,
+  installedFamily,
+  loadFontFamilies,
+  nearestFace,
+  weightOptions,
+} from "../app/fonts";
 import { useObservable } from "../app/observable";
 import { applyTextStyle } from "../app/textEditing";
 import type { TextAlign, TextFill, TextLayer, TextStyle } from "../doc/document";
@@ -11,18 +19,6 @@ import { docStore } from "../doc/store";
  * A slider drag, a run of typing in a number field, or a session in the colour
  * panel is one undo step.
  */
-
-const WEIGHTS: [number, string][] = [
-  [100, "Thin"],
-  [200, "Extra Light"],
-  [300, "Light"],
-  [400, "Regular"],
-  [500, "Medium"],
-  [600, "Semibold"],
-  [700, "Bold"],
-  [800, "Heavy"],
-  [900, "Black"],
-];
 
 /** Start of a gesture: close any open step, and close this one on release. */
 const startGesture = () => {
@@ -107,10 +103,11 @@ function FontPicker({ value, onPick }: { value: string; onPick: (family: string)
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(loadFontFamilies, []);
+  useEffect(() => void loadFontFamilies(), []);
 
   const q = query.trim().toLowerCase();
-  const matches = (q ? families.filter((f) => f.toLowerCase().includes(q)) : families).slice(0, 300);
+  const names = families.map((f) => f.family);
+  const matches = (q ? names.filter((f) => f.toLowerCase().includes(q)) : names).slice(0, 300);
 
   useEffect(() => {
     listRef.current?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
@@ -129,7 +126,7 @@ function FontPicker({ value, onPick }: { value: string; onPick: (family: string)
         style={{ fontFamily: `"${value}"` }}
         onClick={() => {
           setOpen(true);
-          setActive(Math.max(0, families.indexOf(value)));
+          setActive(Math.max(0, names.indexOf(value)));
         }}
         title="Font"
       >
@@ -200,20 +197,39 @@ export function TextPanel({ layer }: { layer: TextLayer }) {
   const setFill = (next: TextFill, group?: string) => set({ fill: next }, group);
   const solidColor = fill.kind === "solid" ? fill.color : fill.from;
 
+  // Weights and italic from the faces actually installed (all of them until the list loads).
+  useObservable(fontFamilies);
+  useObservable(canvasFontsChanged);
+  useEffect(() => void loadFontFamilies(), []);
+  const faces = installedFamily(layer.fontFamily)?.faces ?? [];
+  const weights = weightOptions(faces, layer.fontWeight);
+  const hasItalic = !faces.length || faces.some((f) => f.italic);
+  const canvasStatus = canvasFontStatus(layer.fontFamily);
+  const pickFamily = (fontFamily: string) => {
+    const next = installedFamily(fontFamily)?.faces ?? [];
+    set({ fontFamily, ...nearestFace(next, layer.fontWeight, layer.italic) });
+  };
+
   return (
     <section className="text-panel">
       <div className="sidebar-header">
         <h2>Text</h2>
       </div>
-      <FontPicker value={layer.fontFamily} onPick={(fontFamily) => set({ fontFamily })} />
+      <FontPicker value={layer.fontFamily} onPick={pickFamily} />
+      {canvasStatus === "unavailable" && (
+        <p className="text-warning">
+          {layer.fontFamily} can't be drawn here (its files couldn't be loaded), so the text shows in a fallback font.
+        </p>
+      )}
+      {canvasStatus === "loading" && <p className="text-note">Loading {layer.fontFamily}…</p>}
       <div className="text-row">
         <select
           className="text-weight"
           value={layer.fontWeight}
-          onChange={(e) => set({ fontWeight: Number(e.target.value) })}
+          onChange={(e) => set(nearestFace(faces, Number(e.target.value), layer.italic))}
           title="Weight"
         >
-          {WEIGHTS.map(([w, name]) => (
+          {weights.map(([w, name]) => (
             <option key={w} value={w}>
               {name}
             </option>
@@ -221,8 +237,9 @@ export function TextPanel({ layer }: { layer: TextLayer }) {
         </select>
         <button
           className={`icon-toggle italic ${layer.italic ? "on" : ""}`}
-          title="Italic"
-          onClick={() => set({ italic: !layer.italic })}
+          title={hasItalic ? "Italic" : `${layer.fontFamily} has no italic`}
+          disabled={!hasItalic && !layer.italic}
+          onClick={() => set(nearestFace(faces, layer.fontWeight, !layer.italic))}
         >
           I
         </button>
