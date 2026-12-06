@@ -1021,4 +1021,94 @@ export class Renderer {
     out.destroy();
     return { data, width, height };
   }
+
+  // ── Colour sampling (eyedropper) ─────────────────────────────────────────
+
+  /**
+   * The output transform last set: what the canvas shows, mapping output → canvas
+   * pixels (see OutputTransform.toSource).
+   */
+  get outputTransform(): OutputTransform {
+    return this.output;
+  }
+
+  /**
+   * The composited colour at canvas pixel (x, y), as sRGB 8-bit RGBA with straight
+   * alpha: what the canvas shows there (before the crop clips it). With `radius`,
+   * the average over a (2·radius+1)² square, in linear light weighted by alpha,
+   * clipped to the canvas. Null outside the canvas.
+   *
+   * Cheap: one compute pass into a tiny texture, one small copy and map.
+   */
+  async readPixel(x: number, y: number, radius = 0): Promise<[number, number, number, number] | null> {
+    const canvas = this.scene.canvas;
+    if (!canvas) return null;
+    radius = Math.min(31, Math.max(0, Math.floor(radius))); // at most 63×63, so one row fits in 256 bytes
+    const px = Math.floor(x);
+    const py = Math.floor(y);
+    if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) return null;
+    const x0 = Math.max(0, px - radius);
+    const y0 = Math.max(0, py - radius);
+    const width = Math.min(canvas.width - 1, px + radius) - x0 + 1;
+    const height = Math.min(canvas.height - 1, py + radius) - y0 + 1;
+
+    const encoder = this.device.createCommandEncoder();
+    if (this.chainDirty || !this.result) this.encodeScene(encoder);
+    const result = this.result;
+    if (!result) return null;
+    // The output shader at 1:1: one tap at each pixel centre copies it exactly.
+    const params = this.device.createBuffer({ size: 8 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(params, 0, new Float32Array([1, 0, 0, 1, x0, y0, 1, 0]));
+    const out = this.device.createTexture({
+      size: [width, height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.outputPipeline);
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: this.outputPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: result.view },
+          { binding: 1, resource: out.createView() },
+          { binding: 2, resource: { buffer: params } },
+        ],
+      }),
+    );
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+    pass.end();
+    const bytesPerRow = 256;
+    const buffer = this.device.createBuffer({
+      size: bytesPerRow * height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    encoder.copyTextureToBuffer({ texture: out }, { buffer, bytesPerRow }, [width, height]);
+    this.device.queue.submit([encoder.finish()]);
+
+    await buffer.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buffer.getMappedRange()).slice();
+    buffer.unmap();
+    buffer.destroy();
+    params.destroy();
+    out.destroy();
+    if (width === 1 && height === 1) return [bytes[0], bytes[1], bytes[2], bytes[3]];
+
+    const toLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    const toSrgb = (l: number) => (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+    const sum = [0, 0, 0];
+    let alpha = 0;
+    for (let j = 0; j < height; j++) {
+      for (let i = 0; i < width; i++) {
+        const o = j * bytesPerRow + i * 4;
+        const a = bytes[o + 3] / 255;
+        for (let c = 0; c < 3; c++) sum[c] += toLinear(bytes[o + c] / 255) * a;
+        alpha += a;
+      }
+    }
+    const n = width * height;
+    const rgb = sum.map((v) => (alpha > 0 ? Math.round(toSrgb(v / alpha) * 255) : 0));
+    return [rgb[0], rgb[1], rgb[2], Math.round((alpha / n) * 255)];
+  }
 }

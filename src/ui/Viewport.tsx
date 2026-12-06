@@ -63,14 +63,19 @@ export function Viewport() {
     };
   }, []);
 
+  // True while a tool's drag is in progress: hover moves aren't routed meanwhile.
+  const dragging = useRef(false);
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!doc.canvas || e.button !== 0) return;
     const handlers = tool.onPointerDown?.(e.nativeEvent);
     if (!handlers) return;
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+    dragging.current = true;
     const move = (ev: PointerEvent) => handlers.move?.(ev);
     const up = (ev: PointerEvent) => {
+      dragging.current = false;
       handlers.up?.(ev);
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
@@ -83,7 +88,15 @@ export function Viewport() {
 
   const Overlay = tool.Overlay;
   return (
-    <div className="canvas-wrap" style={{ cursor: tool.cursor }} onPointerDown={onPointerDown}>
+    <div
+      className="canvas-wrap"
+      style={{ cursor: tool.cursor }}
+      onPointerDown={onPointerDown}
+      onPointerMove={(e) => {
+        if (doc.canvas && !dragging.current) tool.onPointerMove?.(e.nativeEvent);
+      }}
+      onPointerLeave={(e) => tool.onPointerLeave?.(e.nativeEvent)}
+    >
       <canvas ref={canvasRef} />
       {doc.canvas && Overlay && (
         <div className="overlay">

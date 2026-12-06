@@ -17,7 +17,7 @@ import {
 import { editor } from "../app/editor";
 import { isDirty } from "../app/project";
 import { exportSize } from "../app/exportSize";
-import { cropOutput, frameOf } from "../doc/geometry";
+import { apply, cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, readFile, writeImage } from "../io/files";
 import { IDENTITY_CURVES } from "../ops/spline";
@@ -236,6 +236,53 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   }
   log("selftest: placing OK");
 
+  // Eyedropper readback: on the cover turned a quarter and cropped to whole
+  // pixels, export copies canvas pixels exactly, so reading back the canvas pixel
+  // under an output pixel (mapped the way the eyedropper maps it) must give the
+  // exported bytes.
+  docStore.update((d) => {
+    const turned = rotate90(d, 1);
+    return setCrop(turned, { x: 211, y: 157, width: 2400, height: 2500 });
+  });
+  {
+    const { canvas: c, geometry: g } = docStore.get();
+    renderer.setOutput(cropOutput(g, c!.width, c!.height));
+  }
+  const cropped = await renderer.exportRGBA();
+  const toCanvas = renderer.outputTransform.toSource;
+  const mismatches: string[] = [];
+  for (const fx of [0.1, 0.5, 0.9]) {
+    for (const fy of [0.1, 0.5, 0.9]) {
+      const u = Math.floor(cropped.width * fx);
+      const v = Math.floor(cropped.height * fy);
+      const p = apply(toCanvas, { x: u + 0.5, y: v + 0.5 });
+      const got = await renderer.readPixel(p.x, p.y);
+      const i = (v * cropped.width + u) * 4;
+      const want = [...cropped.data.subarray(i, i + 4)];
+      if (!got || got.some((x, k) => x !== want[k])) {
+        mismatches.push(`output (${u}, ${v}) → canvas (${p.x.toFixed(1)}, ${p.y.toFixed(1)}): read ${got}, exported ${want}`);
+      }
+    }
+  }
+  const offCanvas = await renderer.readPixel(-1, 10);
+  const times: number[] = [];
+  for (let i = 0; i < 21; i++) {
+    t0 = performance.now();
+    await renderer.readPixel(1000 + i, 1500, i % 2 ? 0 : 1);
+    times.push(performance.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  log(
+    `selftest: eyedropper readback on a turned, cropped 3000×3000 cover: 9 points, ${mismatches.length} mismatches; ` +
+      `readback median ${times[10].toFixed(1)}ms, worst ${times[20].toFixed(1)}ms`,
+  );
+  if (mismatches.length || offCanvas !== null) {
+    for (const m of mismatches) log(`selftest: FAIL eyedropper ${m}`);
+    if (offCanvas !== null) log(`selftest: FAIL eyedropper read ${offCanvas} outside the canvas`);
+    return false;
+  }
+  if (!(await eyedropperHover(renderer))) return false;
+
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
   return true;
@@ -318,6 +365,42 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
     return false;
   }
   log("selftest: project round trip OK (identical pixels after save and open)");
+  return true;
+}
+
+/**
+ * Hovering with the eyedropper, through the real pointer routing: a synthetic
+ * pointer move over the canvas must show the loupe with the colour under it
+ * (checked against a direct readback), and leaving the canvas must hide it.
+ */
+async function eyedropperHover(renderer: Renderer): Promise<boolean> {
+  const frames = (n: number) =>
+    new Promise<void>((done) => {
+      const step = (k: number) => (k ? requestAnimationFrame(() => step(k - 1)) : done());
+      step(n);
+    });
+  editor.activeTool.set("eyedropper");
+  await frames(2);
+  const wrap = document.querySelector(".canvas-wrap")!;
+  const rect = wrap.getBoundingClientRect();
+  const at = { clientX: rect.left + rect.width * 0.4, clientY: rect.top + rect.height * 0.6 };
+  document.elementFromPoint(at.clientX, at.clientY)!.dispatchEvent(
+    new PointerEvent("pointermove", { ...at, bubbles: true, pointerId: 1, pointerType: "mouse" }),
+  );
+  await frames(6);
+  const shown = document.querySelector(".eyedropper-loupe .hex")?.textContent ?? null;
+  const p = apply(renderer.outputTransform.toSource, editor.clientToImage(at.clientX, at.clientY));
+  const c = await renderer.readPixel(p.x, p.y);
+  const want = c ? "#" + [c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, "0")).join("") : "None";
+  wrap.dispatchEvent(new PointerEvent("pointerout", { ...at, bubbles: true, relatedTarget: null }));
+  await frames(2);
+  const afterLeave = document.querySelector(".eyedropper-loupe");
+  editor.activeTool.set("hand");
+  log(`selftest: eyedropper hover shows ${shown} (readback ${want}), hidden after leaving: ${!afterLeave}`);
+  if (shown !== want || afterLeave) {
+    log("selftest: FAIL eyedropper hover loupe");
+    return false;
+  }
   return true;
 }
 

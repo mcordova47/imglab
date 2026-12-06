@@ -9,6 +9,7 @@ import {
   type ImageLayer,
   type ImageRef,
 } from "../doc/document";
+import { BLEND_MODES } from "../render/blendModes";
 import type { Renderer } from "../render/Renderer";
 
 /** A small second image to layer over the fixture: diagonal stripes, with a transparent corner. */
@@ -32,11 +33,41 @@ function stripes(): ImageData {
 const STRIPES: ImageRef = { id: "stripes", name: "stripes", width: 96, height: 64 };
 
 /**
+ * A layer for the blend-mode cases, the fixture's size (so it's placed exactly):
+ * lightness from black (left column) to white (right column), hue sweeping top to
+ * bottom. Over the fixture (hue across, lightness down) that covers most pairs of
+ * backdrop and layer lightness, including exact 0 and 1.
+ */
+export function blendGradient(width: number, height: number): ImageData {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const h = y / height;
+    for (let x = 0; x < width; x++) {
+      const l = x / (width - 1);
+      const a = 0.7 * Math.min(l, 1 - l);
+      const f = (n: number) => {
+        const k = (n + h * 12) % 12;
+        return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+      };
+      const i = (y * width + x) * 4;
+      data[i] = Math.round(f(0) * 255);
+      data[i + 1] = Math.round(f(8) * 255);
+      data[i + 2] = Math.round(f(4) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  return new ImageData(data, width, height);
+}
+
+/**
  * Documents that exercise compositing: opacity, blend modes, placement (scale,
  * rotation, offset), group adjustments, and transparency. The fixture must already
  * be loaded as source "test" (see useImage); this adds the stripes source.
  */
-export function compositeCases(renderer: Renderer, fixture: ImageRef): { name: string; doc: Document }[] {
+export function compositeCases(
+  renderer: Renderer,
+  fixture: ImageRef,
+): { name: string; doc: Document; blend?: string; gradient?: ImageData }[] {
   renderer.addSource(STRIPES.id, stripes());
   const base = () => documentFromImage(fixture);
   const over = (doc: Document, props: Partial<ImageLayer> = {}) => {
@@ -44,7 +75,7 @@ export function compositeCases(renderer: Renderer, fixture: ImageRef): { name: s
     return { doc: addLayer(doc, layer), layer };
   };
 
-  const cases: { name: string; doc: Document }[] = [];
+  const cases: { name: string; doc: Document; blend?: string; gradient?: ImageData }[] = [];
 
   // Half-opacity stripes centred over the photo.
   cases.push({ name: "layers-opacity", doc: over(base(), { opacity: 0.5 }).doc });
@@ -92,6 +123,19 @@ export function compositeCases(renderer: Renderer, fixture: ImageRef): { name: s
       },
     };
     cases.push({ name: "layers-transparent", doc: placed });
+  }
+
+  // Every blend mode: the gradient layer over the photo. `blend` and `gradient`
+  // let the golden run also check each result against the CPU reference.
+  {
+    const gradient = blendGradient(fixture.width, fixture.height);
+    const ref: ImageRef = { id: "blend-gradient", name: "gradient", width: gradient.width, height: gradient.height };
+    renderer.addSource(ref.id, gradient);
+    for (const mode of BLEND_MODES) {
+      const doc = base();
+      const layer = { ...imageLayer(ref, doc.canvas!), blend: mode.id };
+      cases.push({ name: `blend-${mode.id}`, doc: addLayer(doc, layer), blend: mode.id, gradient });
+    }
   }
 
   return cases;

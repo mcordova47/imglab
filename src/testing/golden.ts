@@ -1,3 +1,4 @@
+import { checkBlend } from "./blendCheck";
 import { compositeCases } from "./compositeCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
@@ -93,7 +94,18 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
   const composites = compositeCases(renderer, { id: "test", name: "fixture", width, height });
   for (const c of composites) {
     useDocument(renderer, c.doc);
-    const r = await compare(c.name, await renderer.exportRGBA(), update);
+    const image = await renderer.exportRGBA();
+    // Blend modes are also checked against an independent CPU implementation.
+    if (c.blend && c.gradient) {
+      const check = checkBlend(c.blend, fixture, c.gradient, image);
+      if (check.failures) {
+        failed++;
+        log(`golden: FAIL ${c.name} vs CPU reference: ${check.failures} channels differ (max ${check.maxDiff}/255), first ${check.firstFailure}`);
+      } else {
+        log(`golden: ${c.name} matches the CPU reference (max ${check.maxDiff}/255, ${check.edges} channels on a threshold)`);
+      }
+    }
+    const r = await compare(c.name, image, update);
     if (r.status === "mismatch") {
       failed++;
       log(`golden: FAIL ${c.name}: ${r.diff_pixels} pixels differ (max ${r.max_diff}/255) → tests/golden/${c.name}.actual.png`);
