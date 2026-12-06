@@ -2,7 +2,7 @@ import { resetOps, setParam, type OpInstance } from "../doc/document";
 import { docStore } from "../doc/store";
 import { getOp } from "../ops/registry";
 import type { CurvesValue } from "../ops/spline";
-import type { CurveParamDef, NumberParamDef, ParamDef } from "../ops/types";
+import type { CurveParamDef, NumberParamDef, OpDef, ParamDef } from "../ops/types";
 import { CurveEditor } from "./CurveEditor";
 
 function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
@@ -36,6 +36,12 @@ function ParamControl({ op, param }: { op: OpInstance; param: ParamDef }) {
   return param.kind === "curve" ? <CurveParam op={op} param={param} /> : <ParamSlider op={op} param={param} />;
 }
 
+/** A small heading, unless the op is one control that already shows its name. */
+function OpName({ def }: { def: OpDef }) {
+  if (def.params.length === 1 && def.params[0].label === def.name) return null;
+  return <h3 className="op-name">{def.name}</h3>;
+}
+
 export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disabled: boolean }) {
   return (
     <aside className={`sidebar ${disabled ? "disabled" : ""}`}>
@@ -47,6 +53,7 @@ export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disable
       </div>
       {ops.map((op) => (
         <section key={op.uid} className="op">
+          <OpName def={getOp(op.opId)} />
           {getOp(op.opId).params.map((p) => (
             <ParamControl key={p.key} op={op} param={p} />
           ))}

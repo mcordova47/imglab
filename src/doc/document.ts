@@ -40,8 +40,17 @@ export function createOpInstance(opId: string): OpInstance {
   };
 }
 
-/** Skateboard default: the basic adjustments, always present. */
-const DEFAULT_OPS = ["brightness", "contrast", "curves", "saturation"].filter((id) => opRegistry.has(id));
+/** The basic adjustments, always present, in this order. */
+const DEFAULT_OPS = [
+  "exposure",
+  "brightness",
+  "contrast",
+  "curves",
+  "shadows-highlights",
+  "white-balance",
+  "saturation",
+  "blur",
+].filter((id) => opRegistry.has(id));
 
 export function emptyDocument(): Document {
   return { image: null, ops: DEFAULT_OPS.map(createOpInstance) };
