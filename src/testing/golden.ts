@@ -1,0 +1,82 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createOpInstance, type OpInstance } from "../doc/document";
+import { log } from "../io/files";
+import { opRegistry } from "../ops/registry";
+import type { Renderer } from "../render/Renderer";
+import { fixtureBitmap } from "./fixture";
+
+interface Case {
+  name: string;
+  ops: OpInstance[];
+}
+
+/** Every op at each param's min and max, plus each op's own extra cases. */
+function cases(): Case[] {
+  const out: Case[] = [];
+  for (const def of opRegistry.values()) {
+    const make = (label: string, params: Record<string, number>) => {
+      const op = createOpInstance(def.id);
+      out.push({ name: `${def.id}-${label}`, ops: [{ ...op, params: { ...op.params, ...params } }] });
+    };
+    for (const p of def.params) {
+      make(`${p.key}-min`, { [p.key]: p.min });
+      make(`${p.key}-max`, { [p.key]: p.max });
+    }
+    for (const [label, params] of Object.entries(def.tests ?? {})) make(label, params);
+  }
+  // All ops present at their defaults must leave the image unchanged.
+  out.push({ name: "identity", ops: [...opRegistry.keys()].map(createOpInstance) });
+  return out;
+}
+
+interface Result {
+  status: "match" | "mismatch" | "written";
+  max_diff: number;
+  diff_pixels: number;
+}
+
+/** Returns true if every case matched (or was written). */
+export async function runGoldenTests(renderer: Renderer, update: boolean): Promise<boolean> {
+  renderer.setImage(await fixtureBitmap());
+  const all = cases();
+  let failed = 0;
+  let written = 0;
+
+  // The identity case is compared against the untouched fixture itself.
+  renderer.setOps([]);
+  const fixture = await renderer.exportRGBA();
+  await compare("fixture", fixture, update);
+
+  for (const c of all) {
+    renderer.setOps(c.ops);
+    const image = await renderer.exportRGBA();
+    const isIdentity = c.name === "identity";
+    const reference = isIdentity ? "fixture" : c.name;
+    const r = await compare(reference, image, update && !isIdentity);
+    if (r.status === "mismatch") {
+      failed++;
+      log(
+        `golden: FAIL ${c.name}: ${r.diff_pixels} pixels differ (max ${r.max_diff}/255) → ` +
+          `tests/golden/${reference}.actual.png`,
+      );
+    } else if (r.status === "written") {
+      written++;
+      log(`golden: wrote ${c.name}`);
+    }
+  }
+  log(
+    `golden: ${all.length - failed}/${all.length} passed` + (written ? `, ${written} references written` : ""),
+  );
+  return failed === 0;
+
+  async function compare(name: string, image: { data: Uint8Array; width: number; height: number }, upd: boolean) {
+    return invoke<Result>("golden_compare", image.data, {
+      headers: {
+        "x-name": name,
+        "x-width": String(image.width),
+        "x-height": String(image.height),
+        "x-update": upd ? "1" : "0",
+      },
+    });
+  }
+}

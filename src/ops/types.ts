@@ -30,6 +30,12 @@ export interface OpDef {
   name: string;
   params: ParamDef[];
   wgsl: string;
+  /**
+   * Extra golden-image test cases, by name (e.g. `{ subtle: { amount: 15 } }`).
+   * Every param's min and max are always tested; add cases here for anything
+   * else worth pinning down. Run `npm run test:golden`.
+   */
+  tests?: Record<string, Record<string, number>>;
 }
 
 /** Up to 16 params per op (they're packed into one 64-byte uniform). */

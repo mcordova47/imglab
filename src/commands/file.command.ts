@@ -1,0 +1,20 @@
+import { editor } from "../app/editor";
+import { docStore } from "../doc/store";
+import { defineCommand } from "./types";
+
+export default [
+  defineCommand({
+    id: "file.open",
+    label: "Open",
+    shortcut: "Mod+O",
+    run: () => editor.openDialog(),
+    enabled: () => !!editor.renderer.get(),
+  }),
+  defineCommand({
+    id: "file.export",
+    label: "Export",
+    shortcut: "Mod+E",
+    run: () => editor.exportImage(),
+    enabled: () => !!docStore.get().image,
+  }),
+];
