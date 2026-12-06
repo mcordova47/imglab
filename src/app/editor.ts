@@ -1,4 +1,13 @@
-import { blankDocument, documentFromImage, findLayer, newUid, ROOT_ID, type Layer } from "../doc/document";
+import {
+  addLayerAbove,
+  blankDocument,
+  documentFromImage,
+  findLayer,
+  newUid,
+  placedImageLayer,
+  ROOT_ID,
+  type Layer,
+} from "../doc/document";
 import {
   cropOutput,
   frameOf,
@@ -202,6 +211,43 @@ class Editor {
     } catch (e) {
       this.status.set(`Couldn't open ${fileName(path)}: ${e}`);
     }
+  }
+
+  /**
+   * Add images as new layers above the selected layer (or on top), centred and
+   * scaled down to fit the canvas. One undo step per image. With no document
+   * open, the first image opens as one and the rest are placed on it.
+   */
+  async placePaths(paths: string[]) {
+    const renderer = this.renderer.get();
+    if (!renderer || !paths.length) return;
+    let rest = paths;
+    if (!docStore.get().canvas) {
+      await this.openPath(paths[0]);
+      rest = paths.slice(1);
+    }
+    for (const path of rest) {
+      this.status.set(`Placing ${fileName(path)}…`);
+      try {
+        const bitmap = await decodeImage(path);
+        const id = newUid("src");
+        renderer.addSource(id, bitmap);
+        const source = { id, name: fileName(path), width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+        const anchor = this.focusedLayer().id;
+        const layer = placedImageLayer(docStore.get(), source);
+        docStore.update((d) => addLayerAbove(d, layer, anchor));
+        this.select([layer.id]);
+        this.status.set("");
+      } catch (e) {
+        this.status.set(`Couldn't place ${fileName(path)}: ${e}`);
+      }
+    }
+  }
+
+  async placeDialog() {
+    const path = await pickImagePath();
+    if (path) await this.placePaths([path]);
   }
 
   /** Start a new, empty canvas (see NewCanvasPopover). */

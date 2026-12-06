@@ -9,6 +9,7 @@ import {
   setStraighten,
   type ImageLayer,
 } from "../doc/document";
+import { editor } from "../app/editor";
 import { exportSize } from "../app/exportSize";
 import { cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
@@ -193,6 +194,41 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     return false;
   }
   log("selftest: undo grouping OK; export while showing original is the edited image");
+
+  // Placing (what dropping a photo on an open document does): a new layer on top,
+  // removed again by one undo.
+  const layerCount = () => docStore.get().root.children.length;
+  const before = layerCount();
+  await editor.placePaths([input]);
+  const afterPlace = layerCount();
+  docStore.undo();
+  if (afterPlace !== before + 1 || layerCount() !== before) {
+    log(`selftest: FAIL placing (layers before ${before}, after place ${afterPlace}, after undo ${layerCount()})`);
+    return false;
+  }
+
+  // On a new blank cover, a bigger photo is scaled down to fit, centred; the rest stays transparent.
+  editor.newCanvas(3000, 3000);
+  await editor.placePaths([input]);
+  const placed = docStore.get().root.children[0] as ImageLayer;
+  const fit = Math.min(1, 3000 / bitmap.width, 3000 / bitmap.height);
+  const cover = await renderer.exportRGBA();
+  const alphaAt = (x: number, y: number) => cover.data[(y * cover.width + x) * 4 + 3];
+  const wide = bitmap.width > bitmap.height;
+  const outside = wide ? alphaAt(1500, 2) : alphaAt(2, 1500);
+  log(
+    `selftest: placed on a blank 3000×3000 cover at scale ${placed.transform.scaleX.toFixed(4)}, ` +
+      `alpha outside ${outside}, centre ${alphaAt(1500, 1500)}`,
+  );
+  if (Math.abs(placed.transform.scaleX - fit) > 1e-9 || cover.width !== 3000 || alphaAt(1500, 1500) !== 255) {
+    log("selftest: FAIL placing on a blank canvas");
+    return false;
+  }
+  if (bitmap.width !== bitmap.height && outside !== 0) {
+    log("selftest: FAIL the uncovered part of the canvas should be transparent");
+    return false;
+  }
+  log("selftest: placing OK");
   log("selftest: PASS");
   return true;
 }

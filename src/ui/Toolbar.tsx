@@ -30,6 +30,7 @@ export function Toolbar() {
     <header className="toolbar">
       <CommandButton id="file.new" />
       <CommandButton id="file.open" />
+      <CommandButton id="file.place" />
       <CommandButton id="file.export" />
       {/* Only show tool buttons once there's a choice to make. */}
       {tools.length > 1 && (

@@ -18,6 +18,13 @@ export default [
     enabled: () => !!editor.renderer.get(),
   }),
   defineCommand({
+    id: "file.place",
+    label: "Place",
+    shortcut: "Mod+Shift+O",
+    run: () => editor.placeDialog(),
+    enabled: () => !!docStore.get().canvas,
+  }),
+  defineCommand({
     id: "file.export",
     label: "Export",
     shortcut: "Mod+E",

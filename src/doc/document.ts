@@ -118,6 +118,21 @@ export function addLayer(doc: Document, layer: Layer, parentId = ROOT_ID): Docum
   return withRoot(doc, insertLayer(doc.root, parentId, parent.children.length, layer));
 }
 
+/** Add a layer just above `anchorId` in its group, or at the top of the whole image. */
+export function addLayerAbove(doc: Document, layer: Layer, anchorId: string): Document {
+  const place = findParent(doc.root, anchorId);
+  if (!place) return addLayer(doc, layer);
+  return withRoot(doc, insertLayer(doc.root, place.parent.id, place.index + 1, layer));
+}
+
+/** An image layer centred on the canvas, scaled down (never up) to fit inside it. */
+export function placedImageLayer(doc: Document, source: ImageRef): Layer {
+  const canvas = doc.canvas!;
+  const layer = imageLayer(source, canvas);
+  const fit = Math.min(1, canvas.width / source.width, canvas.height / source.height);
+  return { ...layer, transform: { ...layer.transform, scaleX: fit, scaleY: fit } };
+}
+
 export function deleteLayers(doc: Document, ids: readonly string[]): Document {
   const set = new Set(ids.filter((id) => id !== ROOT_ID));
   return set.size ? withRoot(doc, removeLayers(doc.root, set)) : doc;

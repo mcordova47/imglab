@@ -51,8 +51,8 @@ export function Viewport() {
       const p = e.payload;
       setDropHover(p.type === "enter" || p.type === "over");
       if (p.type === "drop") {
-        const path = p.paths.find(isImagePath);
-        if (path) editor.openPath(path);
+        // Onto an open document: add as layers. Otherwise open the first one.
+        editor.placePaths(p.paths.filter(isImagePath));
       }
     });
     return () => {
@@ -88,9 +88,9 @@ export function Viewport() {
         </div>
       )}
       {!doc.canvas && !fatal && (
-        <div className="empty">Drop a photo here, press ⌘O to open one, or ⌘N for a blank canvas</div>
+        <div className="empty">Drop a photo here, press ⌘O to open one, or ⌘N for a blank canvas. Drop more photos to add them as layers.</div>
       )}
-      {dropHover && <div className="drop-hover">Drop to open</div>}
+      {dropHover && <div className="drop-hover">{doc.canvas ? "Drop to add as a layer" : "Drop to open"}</div>}
       {fatal && <div className="empty error">{fatal}</div>}
     </div>
   );
