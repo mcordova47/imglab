@@ -1,5 +1,6 @@
 import { checkBlend } from "./blendCheck";
 import { compositeCases } from "./compositeCases";
+import { textCases } from "./textCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
 import { createOpInstance, type OpInstance } from "../doc/document";
@@ -90,8 +91,11 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
       log(`golden: wrote ${c.name}`);
     }
   }
-  // Layers and compositing.
-  const composites = compositeCases(renderer, { id: "test", name: "fixture", width, height });
+  // Layers and compositing, and text layers.
+  const composites: ReturnType<typeof compositeCases> = [
+    ...compositeCases(renderer, { id: "test", name: "fixture", width, height }),
+    ...textCases({ id: "test", name: "fixture", width, height }),
+  ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
     const image = await renderer.exportRGBA();

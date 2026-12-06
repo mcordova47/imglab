@@ -45,6 +45,8 @@ import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
 import { exportSize, saveExportChoice, type ExportSizeChoice } from "./exportSize";
+import { syncTextRasters } from "./textRaster";
+import { canvasFontsChanged, canvasFontsSettled } from "./fonts";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -99,11 +101,13 @@ class Editor {
       );
       const sync = () => {
         const doc = docStore.get();
+        syncTextRasters(r, doc.root);
         r.setScene({ canvas: doc.canvas, root: doc.root });
         this.syncOutput();
       };
       sync();
       docStore.subscribe(sync);
+      canvasFontsChanged.subscribe(sync); // a user-installed font finished loading
       this.geometryPreview.subscribe(() => this.syncOutput());
       this.renderer.set(r);
       return r;
@@ -444,6 +448,7 @@ class Editor {
     const size = exportSize(choice, output);
     this.status.set("Exporting…");
     try {
+      await canvasFontsSettled(); // text in a font still loading is redrawn first
       await writeImage(path, await renderer.exportRGBA(size));
       this.status.set(`Exported ${fileName(path)} (${size.width}×${size.height})`);
     } catch (e) {

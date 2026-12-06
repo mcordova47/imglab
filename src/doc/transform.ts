@@ -1,5 +1,5 @@
 import { apply, type Affine, type Point } from "./geometry";
-import type { GroupLayer, Layer, Transform } from "./layers";
+import type { GroupLayer, Layer, TextLayer, Transform } from "./layers";
 
 /**
  * Pure math for placing layers on the canvas (the move tool's hit-testing,
@@ -26,8 +26,18 @@ export interface LayerBox {
   height: number;
 }
 
+/**
+ * A text layer's size is its raster's, which depends on font measurement (DOM),
+ * so the app provides it (src/app/textRaster.ts); this module stays pure.
+ */
+let textSize: ((l: TextLayer) => { width: number; height: number }) | null = null;
+export function provideTextSize(fn: (l: TextLayer) => { width: number; height: number }) {
+  textSize = fn;
+}
+
 export function layerBox(l: Layer): LayerBox | null {
   if (l.kind === "image") return { transform: l.transform, width: l.source.width, height: l.source.height };
+  if (l.kind === "text") return textSize ? { transform: l.transform, ...textSize(l) } : null;
   const sized = l as Partial<{ transform: Transform; width: number; height: number }>;
   if (sized.transform && typeof sized.width === "number" && typeof sized.height === "number") {
     return { transform: sized.transform, width: sized.width, height: sized.height };

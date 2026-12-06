@@ -1,6 +1,8 @@
 //! Native side of imglab: file I/O, image encoding, and anything macOS-specific.
 //! The webview does all pixel processing on the GPU; Rust only moves bytes.
 
+mod fonts;
+
 use image::{ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
@@ -288,6 +290,7 @@ pub fn run() {
             log,
             test_config,
             golden_compare,
+            fonts::font_families,
             quit
         ])
         .run(tauri::generate_context!())

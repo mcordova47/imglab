@@ -13,8 +13,11 @@ import {
   setLayerProps,
   setParam,
   setStraighten,
+  textLayer,
   translateLayers,
   type ImageLayer,
+  type TextLayer,
+  type TextStyle,
 } from "../doc/document";
 import { editor } from "../app/editor";
 import { isDirty } from "../app/project";
@@ -23,8 +26,13 @@ import { apply, cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, readFile, writeImage } from "../io/files";
 import { IDENTITY_CURVES } from "../ops/spline";
-import type { Renderer } from "../render/Renderer";
+import type { Renderer, RGBAImage } from "../render/Renderer";
 import { moveToolSteps } from "./moveSelftest";
+import { textMoveSteps } from "./textMoveSelftest";
+import { textSession } from "../app/textEditing";
+import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
+import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
+import { getTool } from "../tools/registry";
 
 /**
  * Scripted end-to-end check on a real photo:
@@ -239,6 +247,8 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   }
   log("selftest: placing OK");
 
+  if (!(await checkText(renderer, cover, output))) return false;
+
   // Eyedropper readback: on the cover turned a quarter and cropped to whole
   // pixels, export copies canvas pixels exactly, so reading back the canvas pixel
   // under an output pixel (mapped the way the eyedropper maps it) must give the
@@ -288,6 +298,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
 
   // The move tool's steps and the round trip each start their own document.
   if (!(await moveToolSteps(renderer, input, output))) return false;
+  if (!(await textMoveSteps(renderer, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   log("selftest: PASS");
   return true;
@@ -324,6 +335,22 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
     const { width, height } = d.canvas!;
     return setCrop(d, { x: width * 0.1, y: height * 0.15, width: width * 0.7, height: height * 0.6 });
   });
+  // A gradient text layer: saved as plain data, its raster made again on open.
+  const titleStyle: TextStyle = {
+    text: "red cedar",
+    fontFamily: "Times New Roman",
+    fontWeight: 400,
+    italic: true,
+    fontSize: 200,
+    tracking: 300,
+    lineHeight: 1.2,
+    align: "center",
+    fill: { kind: "gradient", from: "#ffd23f", to: "#c0103a", angle: 30 },
+  };
+  const title = textLayer(titleStyle, 0, 0);
+  const canvasSize = docStore.get().canvas!;
+  title.transform = transformAt(titleStyle, { x: canvasSize.width / 2, y: canvasSize.height * 0.45 }, 0);
+  docStore.update((d) => addLayer(d, title));
   const dirtyBeforeSave = isDirty();
   const before = await renderer.exportRGBA();
 
@@ -386,7 +413,8 @@ async function projectRoundTrip(renderer: Renderer, input: string, output: strin
 async function eyedropperHover(renderer: Renderer): Promise<boolean> {
   const frames = (n: number) =>
     new Promise<void>((done) => {
-      const step = (k: number) => (k ? requestAnimationFrame(() => step(k - 1)) : done());
+      // A frame, or 100 ms if frames are paused (WebKit stops them while the window is hidden).
+      const step = (k: number) => (k ? void nextFrame().then(() => step(k - 1)) : done());
       step(n);
     });
   editor.activeTool.set("eyedropper");
@@ -411,6 +439,266 @@ async function eyedropperHover(renderer: Renderer): Promise<boolean> {
     log("selftest: FAIL eyedropper hover loupe");
     return false;
   }
+  return true;
+}
+
+/** Width of `text` as the DOM draws it (the DOM sees every installed font). */
+function domWidth(font: string, text: string): number {
+  const span = document.createElement("span");
+  span.style.cssText = `position:absolute;white-space:pre;font:${font};font-kerning:normal`;
+  span.textContent = text;
+  document.body.appendChild(span);
+  const w = span.getBoundingClientRect().width;
+  span.remove();
+  return w;
+}
+
+/**
+ * Fonts: the installed faces are listed, text is drawn in the font it names (the
+ * raster's layout width matches the DOM's), and a user-installed font — which
+ * WebKit's canvas can't see by name — is loaded and the text redrawn in it.
+ */
+async function checkFonts(renderer: Renderer, output: string): Promise<boolean> {
+  const families = await loadFontFamilies();
+  const times = families.find((f) => f.family === "Times New Roman");
+  log(
+    `selftest: ${families.length} font families; Times New Roman faces: ` +
+      (times?.faces.map((f) => `${f.weight}${f.italic ? "i" : ""}`).join(" ") ?? "missing"),
+  );
+  if (!times?.faces.some((f) => f.weight === 700 && f.italic)) {
+    log("selftest: FAIL the font list should include Times New Roman Bold Italic");
+    return false;
+  }
+  const sample = "Hamburgefonstiv dova";
+  const style = (fontFamily: string, weight = 400): TextStyle => ({
+    text: sample,
+    fontFamily,
+    fontWeight: weight,
+    italic: false,
+    fontSize: 120,
+    tracking: 0,
+    lineHeight: 1.2,
+    align: "left",
+    fill: { kind: "solid", color: "#ffffff" },
+  });
+  const matchesDom = (s: TextStyle) => {
+    const canvasW = layoutText(s).boxWidth;
+    const dom = domWidth(`${s.fontWeight} ${s.fontSize}px "${s.fontFamily}"`, sample);
+    return { canvasW, dom, ok: Math.abs(canvasW - dom) < 1.5 };
+  };
+  const sys = matchesDom(style("Times New Roman"));
+  log(`selftest: Times New Roman width: raster ${sys.canvasW.toFixed(1)}, DOM ${sys.dom.toFixed(1)}`);
+  if (!sys.ok) {
+    log("selftest: FAIL raster text width should match the DOM for a system font");
+    return false;
+  }
+
+  // A font that isn't installed is reported, not silently replaced.
+  canvasFontStatus("No Such Font imglab");
+  await canvasFontsSettled();
+  if (canvasFontStatus("No Such Font imglab") !== "unavailable") {
+    log("selftest: FAIL a missing font should be reported as unavailable");
+    return false;
+  }
+
+  // Families the canvas can't draw by name are the user-installed ones.
+  const userFonts = families.filter((f) => f.faces.some((x) => x.path) && !canvasDraws(f.family));
+  log(
+    `selftest: ${userFonts.length} families the canvas can't draw by name (user-installed or downloaded on demand)` +
+      (userFonts.some((f) => f.family === "Poiret One") ? ", including Poiret One" : ""),
+  );
+  const user = userFonts.find((f) => f.family === "Poiret One") ?? userFonts[0];
+  if (!user) {
+    log("selftest: no user-installed font on this Mac; skipping the user-font check");
+    return true;
+  }
+  const face = nearestFace(user.faces, 400, false);
+  const s = { ...style(user.family, face.weight), italic: face.italic };
+  // Through the document, as a real edit: the first raster may be a fallback while the font loads.
+  const layer = textLayer(s, 0, 0);
+  layer.transform = transformAt(s, { x: 200, y: 400 }, 0);
+  docStore.update((d) => addLayer(d, layer));
+  const statusAtFirst = canvasFontStatus(user.family);
+  await canvasFontsSettled();
+  await renderer.flush();
+  const status = canvasFontStatus(user.family);
+  const u = matchesDom(s);
+  const fallbackW = layoutText(style("Times New Roman", face.weight)).boxWidth;
+  log(
+    `selftest: ${user.family} (${user.faces.map((f) => f.style).join(", ")}): status ${statusAtFirst} → ${status}; ` +
+      `width raster ${u.canvasW.toFixed(1)}, DOM ${u.dom.toFixed(1)}, fallback would be ${fallbackW.toFixed(1)}`,
+  );
+  const exported = await renderer.exportRGBA();
+  await writeImage(output.replace(/(\.[^./]+)?$/, "-user-font$1"), exported);
+  docStore.undo();
+  if (status !== "loaded" || !u.ok || Math.abs(u.canvasW - fallbackW) < 2 || !exported.width) {
+    log(`selftest: FAIL text in the user-installed font ${user.family} isn't drawn in that font`);
+    return false;
+  }
+  log("selftest: fonts OK");
+  return true;
+}
+
+/** The next frame, or 100 ms if frames are paused (WebKit stops them while the window is hidden). */
+const nextFrame = () =>
+  new Promise((r) => {
+    requestAnimationFrame(() => r(null));
+    setTimeout(() => r(null), 100);
+  });
+
+/**
+ * Text layers on the 3000×3000 cover: pixels land where the layer is, tracking
+ * changes the raster's width exactly, and typing on the canvas (through the real
+ * text tool and its textarea) is one undo step.
+ */
+async function checkText(renderer: Renderer, cover: RGBAImage, output: string): Promise<boolean> {
+  const start = docStore.get();
+  const style: TextStyle = {
+    text: "dova",
+    fontFamily: "Times New Roman",
+    fontWeight: 400,
+    italic: false,
+    fontSize: 300,
+    tracking: 500,
+    lineHeight: 1.2,
+    align: "center",
+    fill: { kind: "solid", color: "#ffffff" },
+  };
+  const layer = textLayer(style, 0, 0);
+  layer.transform = transformAt(style, { x: 1500, y: 2400 }, 0);
+  let t0 = performance.now();
+  const size = textRasterSize(style);
+  docStore.update((d) => addLayer(d, layer));
+  const rasterMs = performance.now() - t0;
+  await renderer.flush();
+  t0 = performance.now();
+  const withText = await renderer.exportRGBA();
+  log(
+    `selftest: text raster ${size.width}×${size.height} (layout + draw + upload ${rasterMs.toFixed(0)}ms), ` +
+      `export ${(performance.now() - t0).toFixed(0)}ms`,
+  );
+
+  // Where the export changed must be inside the layer's raster, and cover most of the text's width.
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let changed = 0;
+  for (let y = 0; y < withText.height; y++) {
+    for (let x = 0; x < withText.width; x++) {
+      const i = (y * withText.width + x) * 4;
+      if (Math.abs(withText.data[i] - cover.data[i]) + Math.abs(withText.data[i + 3] - cover.data[i + 3]) < 24) continue;
+      changed++;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  const t = layer.transform;
+  const box = { x0: t.x - size.width / 2, x1: t.x + size.width / 2, y0: t.y - size.height / 2, y1: t.y + size.height / 2 };
+  log(
+    `selftest: text changed ${changed} pixels in x ${minX}–${maxX}, y ${minY}–${maxY}; ` +
+      `raster at x ${box.x0}–${box.x1}, y ${box.y0}–${box.y1}`,
+  );
+  const inside = minX >= box.x0 && maxX < box.x1 && minY >= box.y0 && maxY < box.y1;
+  // "d o v a" at 300 px with 150 px tracking is well over 800 px wide, and sits above the baseline.
+  if (!changed || !inside || maxX - minX < 800 || maxY > 2400 + 300 * 0.3 || minY < 2400 - 300) {
+    log("selftest: FAIL text pixels are missing or in the wrong place");
+    return false;
+  }
+  const textOut = output.replace(/(\.[^./]+)?$/, "-with-text$1");
+  await writeImage(textOut, withText);
+  log(`selftest: wrote ${textOut}`);
+
+  // Tracking: 4 letters, 3 gaps. 500‰ → 800‰ of 300 px adds 3 × 90 px.
+  docStore.update((d) => editTextLayer(d, layer.id, { tracking: 800 }));
+  const wider = textRasterSize(findLayer(docStore.get().root, layer.id) as TextLayer);
+  await renderer.flush();
+  const growth = wider.width - size.width;
+  log(`selftest: tracking 500→800 grew the raster ${size.width}→${wider.width} px (expected +270)`);
+  if (Math.abs(growth - 270) > 2) {
+    log("selftest: FAIL tracking should widen the text by exactly 3 × 90 px");
+    return false;
+  }
+  const rewidened = await renderer.exportRGBA();
+  if (sameBytes(rewidened.data, withText.data)) {
+    log("selftest: FAIL the export didn't change after re-tracking (stale raster)");
+    return false;
+  }
+  docStore.undo();
+
+  if (!(await checkFonts(renderer, output))) return false;
+
+  // Typing on the canvas through the text tool: click, type, Esc → one undo step.
+  const tool = getTool("text");
+  editor.activeTool.set("text");
+  const click = async (x: number, y: number) => {
+    const rect = document.querySelector(".canvas-wrap canvas")!.getBoundingClientRect();
+    const { zoom, cx, cy } = editor.view.get();
+    const clientX = rect.left + rect.width / 2 + (x - cx) * zoom;
+    const clientY = rect.top + rect.height / 2 + (y - cy) * zoom;
+    tool.onPointerDown?.(new PointerEvent("pointerdown", { clientX, clientY, button: 0 }));
+    await nextFrame();
+    await nextFrame();
+  };
+  const area = () => document.querySelector<HTMLTextAreaElement>(".text-editor");
+  const type = (value: string) => {
+    const el = area()!;
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const escape = async () => {
+    area()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextFrame();
+  };
+  const texts = () => allLayers(docStore.get().root).filter((l): l is TextLayer => l.kind === "text");
+
+  const before = docStore.get();
+  await click(1500, 700);
+  if (!area() || document.activeElement !== area()) {
+    log(`selftest: FAIL clicking with the text tool should show and focus the editor (session ${JSON.stringify(textSession.get()?.at)}, editor ${!!area()}, overlay ${!!document.querySelector(".text-overlay")}, active ${document.activeElement?.tagName})`);
+    return false;
+  }
+  for (const v of ["e", "ec", "ech", "echo"]) type(v);
+  await escape();
+  const typed = texts().find((l) => l.text === "echo");
+  const stillEditing = !!textSession.get();
+  docStore.undo();
+  const undoneInOne = docStore.get() === before;
+  docStore.redo();
+  log(
+    `selftest: typed "${typed?.text}" (fill ${typed?.fill.kind === "solid" ? typed.fill.color : "?"}), ` +
+      `one undo restores the document: ${undoneInOne}`,
+  );
+  if (!typed || stillEditing || !undoneInOne || !texts().some((l) => l.text === "echo")) {
+    log("selftest: FAIL a typing session should add the text and undo in one step");
+    return false;
+  }
+
+  // Clicking the text again edits it (no new layer); emptying it removes it on Esc.
+  const count = texts().length;
+  await click(typed.transform.x, typed.transform.y);
+  const editingId = textSession.get()?.layerId;
+  type("");
+  await escape();
+  log(`selftest: clicked text → editing ${editingId === typed.id ? "it" : editingId}; text layers ${count} → ${texts().length} after emptying`);
+  if (editingId !== typed.id || texts().length !== count - 1) {
+    log("selftest: FAIL clicking a text layer should edit it, and an emptied text should be removed");
+    return false;
+  }
+  // A click that types nothing adds nothing.
+  const quiet = docStore.get();
+  await click(300, 300);
+  await escape();
+  if (docStore.get() !== quiet) {
+    log("selftest: FAIL clicking without typing should leave the document unchanged");
+    return false;
+  }
+  editor.activeTool.set("hand");
+  // Leave the cover as it was for the checks after this one.
+  docStore.update(() => start);
+  log("selftest: text OK");
   return true;
 }
 
