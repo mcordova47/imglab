@@ -140,28 +140,33 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   // Undo: a whole grouped drag reverts in one step, and redo restores it.
   const saturation = () => docStore.get().ops.find((o) => o.opId === "saturation")!.params.amount;
   const beforeDrag = saturation();
-  for (let i = 0; i <= 30; i++) slide("saturation", "amount", (n) => 30 + n)(i);
+  for (let i = 0; i <= 30; i++) slide("saturation", "amount", (n) => n)(i);
   const afterDrag = saturation();
   docStore.undo();
   const undone = saturation();
   docStore.redo();
-  if (afterDrag !== 60 || undone !== beforeDrag || saturation() !== 60) {
-    log(`selftest: FAIL undo grouping (before ${beforeDrag}, after ${afterDrag}, undone ${undone})`);
+  const redone = saturation();
+  docStore.undo(); // back to the exported state
+  if (beforeDrag !== 60 || afterDrag !== 30 || undone !== 60 || redone !== 30) {
+    log(`selftest: FAIL undo grouping (before ${beforeDrag}, after ${afterDrag}, undone ${undone}, redone ${redone})`);
     return false;
   }
-  docStore.undo();
 
-  // Compare (hold \) must render without the ops, and turning it off restores the edit.
+  // While compare (hold \) is on, export must still be the edited image.
   renderer.setOps(docStore.get().ops);
   renderer.setShowOriginal(true);
-  const original = await renderer.exportRGBA();
+  await renderer.flush();
+  const whileHeld = await renderer.exportRGBA();
+  const stillHeld = renderer.showingOriginal;
   renderer.setShowOriginal(false);
-  const restored = await renderer.exportRGBA();
-  if (sameBytes(original.data, image.data) || !sameBytes(restored.data, image.data)) {
-    log("selftest: FAIL show original");
+  if (!sameBytes(whileHeld.data, image.data) || !stillHeld) {
+    log(
+      `selftest: FAIL export while showing original (same pixels ${sameBytes(whileHeld.data, image.data)}, ` +
+        `still held ${stillHeld})`,
+    );
     return false;
   }
-  log("selftest: undo grouping and show original OK");
+  log("selftest: undo grouping OK; export while showing original is the edited image");
   log("selftest: PASS");
   return true;
 }
