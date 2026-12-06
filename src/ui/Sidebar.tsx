@@ -36,9 +36,19 @@ function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
 
 function CurveParam({ op, param }: { op: OpInstance; param: CurveParamDef }) {
   const value = (op.params[param.key] as CurvesValue | undefined) ?? param.default;
-  // The only place curve edits reach the document: one update per pointermove.
-  const set = (v: CurvesValue) => docStore.update((d) => setParam(d, op.uid, param.key, v));
-  return <CurveEditor label={param.label} value={value} onChange={set} />;
+  // The only place curve edits reach the document: one update per pointermove, grouped
+  // so a whole press (adding a point and dragging it) is one undo step.
+  const group = `curve:${op.uid}:${param.key}`;
+  const set = (v: CurvesValue) => docStore.update((d) => setParam(d, op.uid, param.key, v), { group });
+  const startGesture = () => {
+    docStore.endGroup();
+    window.addEventListener("pointerup", docStore.endGroup, { once: true });
+  };
+  return (
+    <div onPointerDownCapture={startGesture}>
+      <CurveEditor label={param.label} value={value} onChange={set} />
+    </div>
+  );
 }
 
 /** Picks the control for a param by its kind. */
