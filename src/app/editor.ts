@@ -1,4 +1,13 @@
-import { withImage } from "../doc/document";
+import {
+  addLayerAbove,
+  blankDocument,
+  documentFromImage,
+  findLayer,
+  newUid,
+  placedImageLayer,
+  ROOT_ID,
+  type Layer,
+} from "../doc/document";
 import {
   cropOutput,
   frameOf,
@@ -45,8 +54,19 @@ class Editor {
   readonly exportPrompt = new Observable(false);
   /** True while the original (no adjustments) is shown for comparison. */
   readonly showOriginal = new Observable<boolean>(false);
+  /** True while the new canvas popover is open. */
+  readonly newCanvasPrompt = new Observable(false);
+  /**
+   * Selected layer ids (UI state, not part of the document or its undo history).
+   * The sidebar shows the adjustments of the selection when it's exactly one layer.
+   * Ids that no longer exist (after undo, say) are ignored; nothing selected means
+   * the whole image.
+   */
+  readonly selection = new Observable<readonly string[]>([ROOT_ID]);
 
   private canvas: HTMLCanvasElement | null = null;
+  /** Changes whenever a different document is opened or created (for refitting). */
+  private session = 0;
   /** What Fit frames, in output coordinates, and what it was last fitted for. */
   private fitRect: Rect | null = null;
   private fitKey = "";
@@ -60,11 +80,13 @@ class Editor {
       r.device.addEventListener("uncapturederror", (e) =>
         log(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`),
       );
-      r.setOps(docStore.get().ops);
-      docStore.subscribe(() => {
-        r.setOps(docStore.get().ops);
+      const sync = () => {
+        const doc = docStore.get();
+        r.setScene({ canvas: doc.canvas, root: doc.root });
         this.syncOutput();
-      });
+      };
+      sync();
+      docStore.subscribe(sync);
       this.geometryPreview.subscribe(() => this.syncOutput());
       this.renderer.set(r);
       return r;
@@ -101,9 +123,9 @@ class Editor {
    */
   private syncOutput() {
     const renderer = this.renderer.get();
-    const image = docStore.get().image;
-    if (!renderer || !image) return;
-    const { width, height } = image;
+    const canvas = docStore.get().canvas;
+    if (!renderer || !canvas) return;
+    const { width, height } = canvas;
     const preview = this.geometryPreview.get();
     const output = preview
       ? frameOutput(preview, width, height)
@@ -112,7 +134,7 @@ class Editor {
     this.fitRect = preview
       ? straightenedBounds(frameOf(preview, width, height))
       : { x: 0, y: 0, width: output.width, height: output.height };
-    const key = `${image.id}:${preview ? "frame" : "crop"}:${output.width}x${output.height}`;
+    const key = `${this.session}:${preview ? "frame" : "crop"}:${output.width}x${output.height}`;
     if (key !== this.fitKey) {
       this.fitKey = key;
       this.fit();
@@ -144,6 +166,25 @@ class Editor {
     };
   }
 
+  /** The selected layers that still exist. */
+  selectedLayers(): Layer[] {
+    const root = docStore.get().root;
+    return this.selection
+      .get()
+      .map((id) => findLayer(root, id))
+      .filter((l): l is Layer => !!l);
+  }
+
+  /** The one layer whose adjustments the sidebar shows: the selection, or the whole image. */
+  focusedLayer(): Layer {
+    const selected = this.selectedLayers();
+    return selected.length === 1 ? selected[0] : docStore.get().root;
+  }
+
+  select(ids: readonly string[]) {
+    this.selection.set(ids.length ? ids : [ROOT_ID]);
+  }
+
   setShowOriginal(on: boolean) {
     this.showOriginal.set(on);
     this.renderer.get()?.setShowOriginal(on);
@@ -157,17 +198,67 @@ class Editor {
     this.status.set(`Opening ${fileName(path)}…`);
     try {
       const bitmap = await decodeImage(path);
-      renderer.setImage(bitmap);
-      // A new image starts a fresh history; opening isn't undoable.
-      docStore.reset(
-        withImage(docStore.get(), { id: path, name: fileName(path), width: bitmap.width, height: bitmap.height }),
-      );
+      renderer.clearSources();
+      const id = newUid("src");
+      renderer.addSource(id, bitmap);
+      const doc = documentFromImage({ id, name: fileName(path), width: bitmap.width, height: bitmap.height });
       bitmap.close();
-      this.fit();
+      // A new document starts a fresh history; opening isn't undoable.
+      this.session++;
+      docStore.reset(doc);
+      this.select([doc.root.children[0].id]);
       this.status.set("");
     } catch (e) {
       this.status.set(`Couldn't open ${fileName(path)}: ${e}`);
     }
+  }
+
+  /**
+   * Add images as new layers above the selected layer (or on top), centred and
+   * scaled down to fit the canvas. One undo step per image. With no document
+   * open, the first image opens as one and the rest are placed on it.
+   */
+  async placePaths(paths: string[]) {
+    const renderer = this.renderer.get();
+    if (!renderer || !paths.length) return;
+    let rest = paths;
+    if (!docStore.get().canvas) {
+      await this.openPath(paths[0]);
+      rest = paths.slice(1);
+    }
+    for (const path of rest) {
+      this.status.set(`Placing ${fileName(path)}…`);
+      try {
+        const bitmap = await decodeImage(path);
+        const id = newUid("src");
+        renderer.addSource(id, bitmap);
+        const source = { id, name: fileName(path), width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+        const anchor = this.focusedLayer().id;
+        const layer = placedImageLayer(docStore.get(), source);
+        docStore.update((d) => addLayerAbove(d, layer, anchor));
+        this.select([layer.id]);
+        this.status.set("");
+      } catch (e) {
+        this.status.set(`Couldn't place ${fileName(path)}: ${e}`);
+      }
+    }
+  }
+
+  async placeDialog() {
+    const path = await pickImagePath();
+    if (path) await this.placePaths([path]);
+  }
+
+  /** Start a new, empty canvas (see NewCanvasPopover). */
+  newCanvas(width: number, height: number) {
+    this.newCanvasPrompt.set(false);
+    const renderer = this.renderer.get();
+    if (!renderer) return;
+    renderer.clearSources();
+    this.session++;
+    docStore.reset(blankDocument(width, height));
+    this.select([ROOT_ID]);
   }
 
   async openDialog() {
@@ -179,7 +270,7 @@ class Editor {
   exportImage() {
     // Exporting mid-crop: apply the crop tool's draft first (leaving a tool applies it).
     if (this.geometryPreview.get()) this.activeTool.set("hand");
-    if (this.renderer.get() && docStore.get().image) this.exportPrompt.set(true);
+    if (this.renderer.get() && docStore.get().canvas) this.exportPrompt.set(true);
   }
 
   /** Export at the chosen size, after asking where to save. */
@@ -187,10 +278,10 @@ class Editor {
     this.exportPrompt.set(false);
     saveExportChoice(choice);
     const renderer = this.renderer.get();
-    const image = docStore.get().image;
+    const doc = docStore.get();
     const output = renderer?.outputSize;
-    if (!renderer || !image || !output) return;
-    const path = await pickExportPath(image.name);
+    if (!renderer || !doc.canvas || !output) return;
+    const path = await pickExportPath(doc.name);
     if (!path) return;
     const size = exportSize(choice, output);
     this.status.set("Exporting…");

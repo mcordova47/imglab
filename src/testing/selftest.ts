@@ -1,4 +1,15 @@
-import { rotate90, setCrop, setParam, setStraighten, withImage } from "../doc/document";
+import {
+  addLayer,
+  deleteLayers,
+  documentFromImage,
+  imageLayer,
+  rotate90,
+  setCrop,
+  setParam,
+  setStraighten,
+  type ImageLayer,
+} from "../doc/document";
+import { editor } from "../app/editor";
 import { exportSize } from "../app/exportSize";
 import { cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
@@ -23,18 +34,18 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   log(`selftest: decoded ${fileName(input)} ${bitmap.width}×${bitmap.height} in ${ms(t0)}`);
 
   t0 = performance.now();
-  renderer.setImage(bitmap);
-  docStore.update((d) =>
-    withImage(d, { id: "selftest", name: fileName(input), width: bitmap.width, height: bitmap.height }),
-  );
+  renderer.clearSources();
+  renderer.addSource("selftest", bitmap);
+  docStore.reset(documentFromImage({ id: "selftest", name: fileName(input), width: bitmap.width, height: bitmap.height }));
   const firstMs = await renderer.flush();
   log(`selftest: upload + first render ${ms(t0)} (render ${firstMs.toFixed(0)}ms)`);
 
   // Untouched ops are skipped, so a fresh document runs no op passes. A curve that
   // is back to identity (a new but equal object) must be skipped too.
-  const op = (id: string) => docStore.get().ops.find((o) => o.opId === id)!.uid;
+  // The photo layer's adjustments (the editor syncs every document change to the renderer).
+  const photo = () => docStore.get().root.children[0] as ImageLayer;
+  const op = (id: string) => photo().ops.find((o) => o.opId === id)!.uid;
   const passesFor = async () => {
-    renderer.setOps(docStore.get().ops);
     await renderer.flush();
     return renderer.lastOpPasses;
   };
@@ -60,8 +71,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     const times: number[] = [];
     for (let i = 0; i <= 30; i++) {
       step(i);
-      renderer.setOps(docStore.get().ops);
-      times.push(await renderer.flush());
+        times.push(await renderer.flush());
     }
     times.sort((a, b) => a - b);
     log(
@@ -100,9 +110,26 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   docStore.update(() => doc);
   await drag("blur drag, all adjustments on (radius 50→200)", slide("blur", "radius", (i) => 50 + i * 5));
 
+  // Layers: a half-size, rotated copy on top (Multiply, 60%), then drag the photo's
+  // slider underneath. Every step recomposites the canvas.
+  const copy = {
+    ...imageLayer(photo().source, docStore.get().canvas!),
+    name: "copy",
+    opacity: 0.6,
+    blend: "multiply",
+  };
+  copy.transform = { ...copy.transform, scaleX: 0.5, scaleY: 0.5, rotation: 15 };
+  docStore.update((d) => addLayer(d, copy));
+  await drag("slider drag under a composited layer (saturation)", slide("saturation", "amount", (i) => i * 2));
+  log(`selftest: composites per evaluation with two layers: ${renderer.lastComposites}`);
+  if (renderer.lastComposites !== 2) {
+    log("selftest: FAIL expected two composites with a layer on top");
+    return false;
+  }
+  docStore.update((d) => deleteLayers(d, [copy.id]));
+
   // Export with a medium blur, to check the downsampled path on a real photo.
   docStore.update((d) => setParam(d, op("blur"), "radius", 40));
-  renderer.setOps(docStore.get().ops);
 
   // Turn clockwise, straighten a little, and crop a centred 3000×3000 square cover.
   docStore.update((d) => {
@@ -112,9 +139,10 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     const square = { x: (fw - side) / 2, y: (fh - side) / 2, width: side, height: side };
     return setStraighten(setCrop(turned, square), 2);
   });
-  const { image: ref, geometry } = docStore.get();
-  renderer.setOutput(cropOutput(geometry, ref!.width, ref!.height));
-  const expected = Math.min(3000, bitmap.width, bitmap.height);
+  const { canvas, geometry } = docStore.get();
+  renderer.setOutput(cropOutput(geometry, canvas!.width, canvas!.height));
+  // Straightening shrinks the crop if the square no longer fits (on small images).
+  const expected = geometry.crop!.width;
   log(`selftest: geometry ${JSON.stringify(geometry)}`);
 
   t0 = performance.now();
@@ -138,7 +166,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   log(`selftest: encode + write ${ms(t0)} → ${output}`);
 
   // Undo: a whole grouped drag reverts in one step, and redo restores it.
-  const saturation = () => docStore.get().ops.find((o) => o.opId === "saturation")!.params.amount;
+  const saturation = () => photo().ops.find((o) => o.opId === "saturation")!.params.amount;
   const beforeDrag = saturation();
   for (let i = 0; i <= 30; i++) slide("saturation", "amount", (n) => n)(i);
   const afterDrag = saturation();
@@ -153,7 +181,6 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   }
 
   // While compare (hold \) is on, export must still be the edited image.
-  renderer.setOps(docStore.get().ops);
   renderer.setShowOriginal(true);
   await renderer.flush();
   const whileHeld = await renderer.exportRGBA();
@@ -167,6 +194,41 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     return false;
   }
   log("selftest: undo grouping OK; export while showing original is the edited image");
+
+  // Placing (what dropping a photo on an open document does): a new layer on top,
+  // removed again by one undo.
+  const layerCount = () => docStore.get().root.children.length;
+  const before = layerCount();
+  await editor.placePaths([input]);
+  const afterPlace = layerCount();
+  docStore.undo();
+  if (afterPlace !== before + 1 || layerCount() !== before) {
+    log(`selftest: FAIL placing (layers before ${before}, after place ${afterPlace}, after undo ${layerCount()})`);
+    return false;
+  }
+
+  // On a new blank cover, a bigger photo is scaled down to fit, centred; the rest stays transparent.
+  editor.newCanvas(3000, 3000);
+  await editor.placePaths([input]);
+  const placed = docStore.get().root.children[0] as ImageLayer;
+  const fit = Math.min(1, 3000 / bitmap.width, 3000 / bitmap.height);
+  const cover = await renderer.exportRGBA();
+  const alphaAt = (x: number, y: number) => cover.data[(y * cover.width + x) * 4 + 3];
+  const wide = bitmap.width > bitmap.height;
+  const outside = wide ? alphaAt(1500, 2) : alphaAt(2, 1500);
+  log(
+    `selftest: placed on a blank 3000×3000 cover at scale ${placed.transform.scaleX.toFixed(4)}, ` +
+      `alpha outside ${outside}, centre ${alphaAt(1500, 1500)}`,
+  );
+  if (Math.abs(placed.transform.scaleX - fit) > 1e-9 || cover.width !== 3000 || alphaAt(1500, 1500) !== 255) {
+    log("selftest: FAIL placing on a blank canvas");
+    return false;
+  }
+  if (bitmap.width !== bitmap.height && outside !== 0) {
+    log("selftest: FAIL the uncovered part of the canvas should be transparent");
+    return false;
+  }
+  log("selftest: placing OK");
   log("selftest: PASS");
   return true;
 }

@@ -1,3 +1,4 @@
+import { useImage, useOps } from "./scene";
 import type { OpInstance } from "../doc/document";
 import { createOpInstance } from "../doc/document";
 import {
@@ -76,8 +77,8 @@ export async function checkBoxDownsample(renderer: Renderer): Promise<string[]> 
     }
   }
   const bitmap = await createImageBitmap(new ImageData(pixels, W, H), { premultiplyAlpha: "none" });
-  renderer.setImage(bitmap);
-  renderer.setOps([]);
+  useImage(renderer, bitmap);
+  useOps(renderer, []);
   const source = await renderer.exportRGBA();
   const k = 4;
   const img = await renderer.exportRGBA({ width: W / k, height: H / k });

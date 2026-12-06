@@ -1,7 +1,7 @@
 //! Native side of imglab: file I/O, image encoding, and anything macOS-specific.
 //! The webview does all pixel processing on the GPU; Rust only moves bytes.
 
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, RgbaImage};
+use image::{codecs::jpeg::JpegEncoder, ImageFormat, RgbaImage};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::{fs::File, io::BufWriter};
@@ -51,7 +51,8 @@ async fn write_image(request: ipc::Request<'_>) -> Result<(), String> {
                 .save_with_format(&path, ImageFormat::Png)
                 .map_err(|e| e.to_string()),
             "jpeg" => {
-                let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
+                // JPEG has no transparency: flatten over white (in 8-bit sRGB, like other editors).
+                let rgb = flatten_over_white(&img);
                 let file = File::create(&path).map_err(|e| e.to_string())?;
                 JpegEncoder::new_with_quality(BufWriter::new(file), quality)
                     .encode_image(&rgb)
@@ -62,6 +63,17 @@ async fn write_image(request: ipc::Request<'_>) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn flatten_over_white(img: &RgbaImage) -> image::RgbImage {
+    let mut out = image::RgbImage::new(img.width(), img.height());
+    for (o, p) in out.pixels_mut().zip(img.pixels()) {
+        let a = p.0[3] as u32;
+        for c in 0..3 {
+            o.0[c] = ((p.0[c] as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        }
+    }
+    out
 }
 
 /// Print a message from the webview to the terminal (diagnostics and self-test output).

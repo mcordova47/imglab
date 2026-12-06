@@ -23,6 +23,6 @@ export default [
     shortcut: "\\",
     run: () => editor.setShowOriginal(true),
     onRelease: () => editor.setShowOriginal(false),
-    enabled: () => !!docStore.get().image,
+    enabled: () => !!docStore.get().canvas,
   }),
 ];

@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
-import { setParam, withImage } from "./document";
+import { documentFromImage, setParam, type ImageLayer } from "./document";
 import { docStore } from "./store";
 
 it("groups a gesture, ends it, and resets history on a new image", () => {
   const image = { id: "a", name: "a.jpg", width: 1, height: 1 };
-  docStore.reset(withImage(docStore.get(), image));
-  const brightness = () => docStore.get().ops.find((o) => o.opId === "brightness")!;
+  docStore.reset(documentFromImage(image));
+  const brightness = () => (docStore.get().root.children[0] as ImageLayer).ops.find((o) => o.opId === "brightness")!;
   const uid = brightness().uid;
   const set = (v: number, group?: string) => docStore.update((d) => setParam(d, uid, "amount", v), { group });
 
@@ -21,8 +21,8 @@ it("groups a gesture, ends it, and resets history on a new image", () => {
   docStore.redo();
   expect(brightness().params.amount).toBe(20);
 
-  docStore.reset(withImage(docStore.get(), { ...image, id: "b" }));
+  docStore.reset(documentFromImage({ ...image, id: "b", name: "b.jpg" }));
   expect(docStore.canUndo()).toBe(false);
   expect(docStore.canRedo()).toBe(false);
-  expect(docStore.get().image?.id).toBe("b");
+  expect(docStore.get().name).toBe("b.jpg");
 });

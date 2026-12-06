@@ -46,8 +46,7 @@ const draft = () => editor.geometryPreview.get();
 const setDraft = (g: Geometry) => editor.geometryPreview.set(g);
 
 function sourceSize() {
-  const image = docStore.get().image;
-  return image ? { width: image.width, height: image.height } : null;
+  return docStore.get().canvas;
 }
 
 function frameFor(g: Geometry): Frame {
@@ -74,7 +73,8 @@ function setCropDraft(crop: Rect) {
   setDraft({ ...g, crop });
 }
 
-let draftImageId: string | null = null;
+/** The canvas the draft is for: a new document (a different canvas object) restarts it. */
+let draftCanvas: object | null = null;
 /** The document geometry the draft started from, to notice undo/redo underneath it. */
 let draftBase: Geometry | null = null;
 let active = false;
@@ -82,19 +82,19 @@ let cancelled = false;
 
 function begin() {
   const doc = docStore.get();
-  if (!doc.image) return;
-  draftImageId = doc.image.id;
+  if (!doc.canvas) return;
+  draftCanvas = doc.canvas;
   draftBase = doc.geometry;
   straightenBase = null;
   const g = doc.geometry;
-  setDraft({ ...g, crop: effectiveCrop(g, doc.image.width, doc.image.height) });
+  setDraft({ ...g, crop: effectiveCrop(g, doc.canvas.width, doc.canvas.height) });
 }
 
 function finish(apply: boolean) {
   const g = draft();
   if (apply && g) docStore.update((d) => setGeometry(d, g));
   editor.geometryPreview.set(null);
-  draftImageId = null;
+  draftCanvas = null;
   draftBase = null;
 }
 
@@ -110,12 +110,12 @@ editor.activeTool.subscribe(() => {
   }
 });
 
-// A photo opened while cropping starts a fresh draft, and so does undo/redo of a
-// crop while cropping (the draft follows the document instead of overwriting it).
+// A document opened while cropping starts a fresh draft, and so does undo/redo of
+// a crop while cropping (the draft follows the document instead of overwriting it).
 docStore.subscribe(() => {
   const doc = docStore.get();
-  if (!active || !doc.image) return;
-  if (doc.image.id !== draftImageId || doc.geometry !== draftBase) begin();
+  if (!active || !doc.canvas) return;
+  if (doc.canvas !== draftCanvas || doc.geometry !== draftBase) begin();
 });
 
 const applyAndExit = () => editor.activeTool.set("hand");
