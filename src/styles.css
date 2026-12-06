@@ -663,3 +663,46 @@ button.icon-button:hover:not(:disabled) {
   font-family: ui-monospace, Menlo, monospace;
   color: var(--text);
 }
+
+/* ── Move tool (src/tools/move.tool.tsx); its strip reuses .crop-strip ── */
+
+.overlay > .move-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.move-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.move-box,
+.move-outline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1;
+  pointer-events: none;
+  /* Stays visible over light images. */
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.6));
+}
+
+.move-outline {
+  stroke-dasharray: 4 3;
+}
+
+.move-handle {
+  fill: #fff;
+  stroke: var(--accent);
+  stroke-width: 1;
+  pointer-events: all;
+}
+
+.move-rotate {
+  fill: transparent;
+  pointer-events: all;
+}

@@ -26,6 +26,8 @@ import {
   type ImageRef,
   type Layer,
 } from "./layers";
+import { allLayers, newUid, type Transform } from "./layers";
+import { hasTransform } from "./transform";
 
 export * from "./layers";
 
@@ -187,6 +189,73 @@ export function ungroup(doc: Document, groupId: string): Document {
       return { ...p, children };
     }),
   );
+}
+
+// ── Placement (move, scale, rotate, duplicate) ───────────────────────────────
+
+const sameTransform = (a: Transform, b: Transform) =>
+  a.x === b.x && a.y === b.y && a.scaleX === b.scaleX && a.scaleY === b.scaleY && a.rotation === b.rotation;
+
+/** Set a layer's placement. Layers without a transform (groups) are left alone. */
+export function setTransform(doc: Document, layerId: string, transform: Transform): Document {
+  const layer = findLayer(doc.root, layerId);
+  if (!layer || !hasTransform(layer) || sameTransform(layer.transform, transform)) return doc;
+  return withRoot(doc, updateLayer(doc.root, layerId, (l) => ({ ...l, transform }) as Layer));
+}
+
+/**
+ * Move layers by (dx, dy) canvas pixels. A group moves every placed layer inside
+ * it; a layer selected along with a group it's in moves once.
+ */
+export function translateLayers(doc: Document, ids: readonly string[], dx: number, dy: number): Document {
+  if (!dx && !dy) return doc;
+  const moving = new Set<string>();
+  for (const id of ids) {
+    const layer = findLayer(doc.root, id);
+    if (layer) for (const l of allLayers(layer)) if (hasTransform(l)) moving.add(l.id);
+  }
+  let root = doc.root;
+  for (const id of moving) {
+    root = updateLayer(root, id, (l) =>
+      hasTransform(l)
+        ? ({ ...l, transform: { ...l.transform, x: l.transform.x + dx, y: l.transform.y + dy } } as Layer)
+        : l,
+    );
+  }
+  return withRoot(doc, root);
+}
+
+/** A deep copy with new layer ids and op uids (pixels are shared by source id). */
+function cloneLayer(l: Layer): Layer {
+  const ops = l.ops.map((o) => ({ ...o, uid: newUid("op") }));
+  return l.kind === "group"
+    ? { ...l, id: newUid("group"), ops, children: l.children.map(cloneLayer) }
+    : { ...l, id: newUid("layer"), ops };
+}
+
+/**
+ * Duplicate layers (groups deeply), each directly above its original, named
+ * "<name> copy". The whole image isn't duplicated, and a layer inside a group that
+ * is also being duplicated isn't copied twice. Returns the copies' ids.
+ */
+export function duplicateLayers(doc: Document, ids: readonly string[]): { doc: Document; ids: string[] } {
+  const chosen = ids.filter(
+    (id, i) =>
+      id !== ROOT_ID &&
+      ids.indexOf(id) === i &&
+      !!findLayer(doc.root, id) &&
+      !ids.some((other) => other !== id && other !== ROOT_ID && isWithin(doc.root, id, other)),
+  );
+  let root = doc.root;
+  const copies: string[] = [];
+  for (const id of chosen) {
+    const original = findLayer(root, id)!;
+    const place = findParent(root, id)!;
+    const copy = { ...cloneLayer(original), name: `${original.name} copy` };
+    root = insertLayer(root, place.parent.id, place.index + 1, copy);
+    copies.push(copy.id);
+  }
+  return { doc: withRoot(doc, root), ids: copies };
 }
 
 // ── Crop and orientation (of the whole canvas) ───────────────────────────────
