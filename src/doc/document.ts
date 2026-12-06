@@ -1,4 +1,5 @@
 import { getOp, opRegistry } from "../ops/registry";
+import type { ParamValue } from "../ops/types";
 
 /**
  * The document is plain, immutable data. Every edit returns a new Document;
@@ -17,7 +18,8 @@ export interface OpInstance {
   uid: string;
   opId: string;
   enabled: boolean;
-  params: Readonly<Record<string, number>>;
+  /** Numbers for numeric params; immutable `CurvesValue` data for curve params. */
+  params: Readonly<Record<string, ParamValue>>;
 }
 
 export interface Document {
@@ -39,7 +41,7 @@ export function createOpInstance(opId: string): OpInstance {
 }
 
 /** Skateboard default: the basic adjustments, always present. */
-const DEFAULT_OPS = ["brightness", "contrast", "saturation"].filter((id) => opRegistry.has(id));
+const DEFAULT_OPS = ["brightness", "contrast", "curves", "saturation"].filter((id) => opRegistry.has(id));
 
 export function emptyDocument(): Document {
   return { image: null, ops: DEFAULT_OPS.map(createOpInstance) };
@@ -49,7 +51,7 @@ export function withImage(doc: Document, image: ImageRef): Document {
   return { ...doc, image };
 }
 
-export function setParam(doc: Document, uid: string, key: string, value: number): Document {
+export function setParam(doc: Document, uid: string, key: string, value: ParamValue): Document {
   return {
     ...doc,
     ops: doc.ops.map((op) =>

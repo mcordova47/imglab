@@ -1,6 +1,7 @@
 import type { OpInstance } from "../doc/document";
 import { getOp, opRegistry } from "../ops/registry";
-import { MAX_PARAMS } from "../ops/types";
+import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
+import { isCurveParam, MAX_PARAMS, numberParams } from "../ops/types";
 import { DISPLAY_SHADER, ENCODE_SHADER, IMPORT_SHADER, MIP_SHADER, opShader } from "./shaders";
 
 /** What part of the image is on screen. `zoom` is CSS pixels per image pixel. */
@@ -21,6 +22,13 @@ const WORK_FORMAT: GPUTextureFormat = "rgba16float";
 const BACKGROUND = [0.11, 0.11, 0.12, 1];
 /** Above this many device pixels per image pixel, show crisp pixels instead of smoothing. */
 const NEAREST_ABOVE_SCALE = 3;
+
+/** A curve param baked into a lookup texture (see `curve()` in shaders.ts). */
+interface Lut {
+  texture: GPUTexture;
+  view: GPUTextureView;
+  value: CurvesValue;
+}
 
 interface WorkTexture {
   texture: GPUTexture;
@@ -59,6 +67,8 @@ export class Renderer {
   private readonly displayPipeline: GPURenderPipeline;
   private readonly paramBuffers = new Map<string, GPUBuffer>();
   private readonly emptyParams: GPUBuffer;
+  private readonly identityLut: GPUTextureView;
+  private readonly curveLuts = new Map<string, Lut>();
   private readonly viewBuffer: GPUBuffer;
   private readonly linearSampler: GPUSampler;
   private readonly crispSampler: GPUSampler;
@@ -97,6 +107,7 @@ export class Renderer {
           visibility: GPUShaderStage.COMPUTE,
           storageTexture: { access: "write-only", format: WORK_FORMAT },
         },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "unfilterable-float" } },
       ],
     });
     const opPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.opLayout] });
@@ -128,6 +139,7 @@ export class Renderer {
     const uniform = (size: number) =>
       device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.emptyParams = uniform(MAX_PARAMS * 4);
+    this.identityLut = this.createLut(IDENTITY_CURVES).view;
     this.viewBuffer = uniform(12 * 4);
     this.linearSampler = device.createSampler({
       magFilter: "linear",
@@ -275,9 +287,41 @@ export class Renderer {
       this.paramBuffers.set(op.uid, buffer);
     }
     const values = new Float32Array(MAX_PARAMS);
-    getOp(op.opId).params.forEach((p, i) => (values[i] = op.params[p.key] ?? p.default));
+    numberParams(getOp(op.opId)).forEach((p, i) => {
+      const v = op.params[p.key];
+      values[i] = typeof v === "number" ? v : p.default;
+    });
     this.device.queue.writeBuffer(buffer, 0, values);
     return buffer;
+  }
+
+  private createLut(curves: CurvesValue): Lut {
+    const texture = this.device.createTexture({
+      label: "curve lut",
+      size: [LUT_SIZE, 1],
+      format: "rgba32float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const lut = { texture, view: texture.createView(), value: curves };
+    this.writeLut(lut, curves);
+    return lut;
+  }
+
+  private writeLut(lut: Lut, curves: CurvesValue) {
+    const data = bakeLut(curves);
+    this.device.queue.writeTexture({ texture: lut.texture }, data, { bytesPerRow: LUT_SIZE * 16 }, [LUT_SIZE, 1]);
+    lut.value = curves;
+  }
+
+  /** The op's curve lookup table; re-baked only when its curve value changes. */
+  private curveLut(op: OpInstance): GPUTextureView {
+    const param = getOp(op.opId).params.find(isCurveParam);
+    if (!param) return this.identityLut;
+    const value = (op.params[param.key] as CurvesValue | undefined) ?? param.default;
+    let lut = this.curveLuts.get(op.uid);
+    if (!lut) this.curveLuts.set(op.uid, (lut = this.createLut(value)));
+    else if (lut.value !== value) this.writeLut(lut, value);
+    return lut.view;
   }
 
   private dispatch(
@@ -288,6 +332,7 @@ export class Renderer {
     dst: GPUTextureView,
     width: number,
     height: number,
+    lut: GPUTextureView = this.identityLut,
   ) {
     const pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
@@ -299,6 +344,7 @@ export class Renderer {
           { binding: 0, resource: src },
           { binding: 1, resource: { buffer: params } },
           { binding: 2, resource: dst },
+          { binding: 3, resource: lut },
         ],
       }),
     );
@@ -323,7 +369,8 @@ export class Renderer {
       if (!op.enabled) continue;
       const pipeline = this.opPipelines.get(op.opId);
       if (!pipeline) continue;
-      this.dispatch(encoder, pipeline, cur.level0, this.paramBuffer(op), next.level0, width, height);
+      const lut = this.curveLut(op);
+      this.dispatch(encoder, pipeline, cur.level0, this.paramBuffer(op), next.level0, width, height, lut);
       [cur, next] = [next, cur];
     }
     this.generateMips(encoder, cur);

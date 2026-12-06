@@ -1,6 +1,7 @@
 import { setParam, withImage } from "../doc/document";
 import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, writeImage } from "../io/files";
+import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer } from "../render/Renderer";
 
 /**
@@ -39,6 +40,21 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   log(
     `selftest: slider drag, full re-render per step: median ${times[15].toFixed(1)}ms, ` +
       `worst ${times[times.length - 1].toFixed(1)}ms`,
+  );
+
+  // Simulate dragging a curve point: re-bakes the curve lookup table every step.
+  const curveTimes: number[] = [];
+  for (let i = 0; i <= 30; i++) {
+    const mid = { x: 0.5, y: 0.5 + i * 0.005 };
+    const master = [{ x: 0, y: 0 }, mid, { x: 1, y: 1 }];
+    docStore.update((d) => setParam(d, op("curves"), "curves", { ...IDENTITY_CURVES, master }));
+    renderer.setOps(docStore.get().ops);
+    curveTimes.push(await renderer.flush());
+  }
+  curveTimes.sort((a, b) => a - b);
+  log(
+    `selftest: curve drag, full re-render per step: median ${curveTimes[15].toFixed(1)}ms, ` +
+      `worst ${curveTimes[curveTimes.length - 1].toFixed(1)}ms`,
   );
 
   docStore.update((d) =>
