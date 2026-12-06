@@ -75,6 +75,8 @@ function setCropDraft(crop: Rect) {
 }
 
 let draftImageId: string | null = null;
+/** The document geometry the draft started from, to notice undo/redo underneath it. */
+let draftBase: Geometry | null = null;
 let active = false;
 let cancelled = false;
 
@@ -82,6 +84,7 @@ function begin() {
   const doc = docStore.get();
   if (!doc.image) return;
   draftImageId = doc.image.id;
+  draftBase = doc.geometry;
   straightenBase = null;
   const g = doc.geometry;
   setDraft({ ...g, crop: effectiveCrop(g, doc.image.width, doc.image.height) });
@@ -92,6 +95,7 @@ function finish(apply: boolean) {
   if (apply && g) docStore.update((d) => setGeometry(d, g));
   editor.geometryPreview.set(null);
   draftImageId = null;
+  draftBase = null;
 }
 
 editor.activeTool.subscribe(() => {
@@ -106,9 +110,12 @@ editor.activeTool.subscribe(() => {
   }
 });
 
-// A photo opened while cropping starts a fresh draft.
+// A photo opened while cropping starts a fresh draft, and so does undo/redo of a
+// crop while cropping (the draft follows the document instead of overwriting it).
 docStore.subscribe(() => {
-  if (active && docStore.get().image && docStore.get().image?.id !== draftImageId) begin();
+  const doc = docStore.get();
+  if (!active || !doc.image) return;
+  if (doc.image.id !== draftImageId || doc.geometry !== draftBase) begin();
 });
 
 const applyAndExit = () => editor.activeTool.set("hand");

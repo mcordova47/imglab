@@ -39,8 +39,8 @@ export type Affine = readonly [a: number, b: number, c: number, d: number, e: nu
 
 export const IDENTITY: Affine = [1, 0, 0, 1, 0, 0];
 
-/** `then(m, n)`: apply m, then n. */
-export function then(m: Affine, n: Affine): Affine {
+/** `compose(m, n)`: apply m, then n. (Not named `then`: a module exporting `then` is treated as a promise when imported dynamically.) */
+export function compose(m: Affine, n: Affine): Affine {
   const [a, b, c, d, e, f] = m;
   const [A, B, C, D, E, F] = n;
   return [A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, A * e + C * f + E, B * e + D * f + F];
@@ -96,13 +96,13 @@ function unstraighten(f: Frame): Affine {
   if (f.theta === 0) return IDENTITY;
   const cx = f.fw / 2;
   const cy = f.fh / 2;
-  return then(then(translate(-cx, -cy), rotate(-f.theta)), translate(cx, cy));
+  return compose(compose(translate(-cx, -cy), rotate(-f.theta)), translate(cx, cy));
 }
 
 /** Frame point → source point, including straightening. */
 export function frameToSource(g: Geometry, width: number, height: number): Affine {
   const f = frameOf(g, width, height);
-  return then(unstraighten(f), frameToSourceTurns(g.quarterTurns, width, height));
+  return compose(unstraighten(f), frameToSourceTurns(g.quarterTurns, width, height));
 }
 
 /** Axis-aligned bounds of the straightened image in frame space. */
@@ -384,7 +384,7 @@ export function cropOutput(g: Geometry, width: number, height: number): OutputTr
   return {
     width: Math.max(1, Math.round(r.width)),
     height: Math.max(1, Math.round(r.height)),
-    toSource: then(translate(r.x, r.y), frameToSource(g, width, height)),
+    toSource: compose(translate(r.x, r.y), frameToSource(g, width, height)),
     clip: true,
   };
 }
