@@ -1,4 +1,12 @@
 import { withImage } from "../doc/document";
+import {
+  cropOutput,
+  frameOf,
+  frameOutput,
+  straightenedBounds,
+  type Geometry,
+  type Rect,
+} from "../doc/geometry";
 import { docStore } from "../doc/store";
 import {
   decodeImage,
@@ -12,6 +20,9 @@ import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
 
+/** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
+const CROP_STRIP_SPACE = 56;
+
 /**
  * Editor-wide state and actions that aren't part of the document: the renderer,
  * the view (zoom/pan), the active tool, and the status line. Commands, tools and
@@ -23,8 +34,17 @@ class Editor {
   readonly activeTool = new Observable<string>("hand");
   readonly status = new Observable<string>("");
   readonly fatal = new Observable<string | null>(null);
+  /**
+   * While set (by the crop tool), the canvas shows the whole image turned and
+   * straightened by this geometry, unclipped, in frame coordinates, instead of the
+   * document's cropped result.
+   */
+  readonly geometryPreview = new Observable<Geometry | null>(null);
 
   private canvas: HTMLCanvasElement | null = null;
+  /** What Fit frames, in output coordinates, and what it was last fitted for. */
+  private fitRect: Rect | null = null;
+  private fitKey = "";
 
   /** Called once by the Viewport with its canvas. Resolves to null if WebGPU fails. */
   async attach(canvas: HTMLCanvasElement): Promise<Renderer | null> {
@@ -36,7 +56,11 @@ class Editor {
         log(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`),
       );
       r.setOps(docStore.get().ops);
-      docStore.subscribe(() => r.setOps(docStore.get().ops));
+      docStore.subscribe(() => {
+        r.setOps(docStore.get().ops);
+        this.syncOutput();
+      });
+      this.geometryPreview.subscribe(() => this.syncOutput());
       this.renderer.set(r);
       return r;
     } catch (e) {
@@ -57,8 +81,37 @@ class Editor {
   }
 
   fit() {
-    const size = this.renderer.get()?.imageSize;
-    if (size) this.setView(fitView(size, this.canvasSize()));
+    const r = this.fitRect;
+    if (!r || !this.renderer.get()?.imageSize) return;
+    const canvas = this.canvasSize();
+    // Keep the crop tool's strip (along the bottom edge) clear of the image.
+    if (this.geometryPreview.get()) canvas.height = Math.max(1, canvas.height - 2 * CROP_STRIP_SPACE);
+    const { zoom } = fitView(r, canvas);
+    this.setView({ zoom, cx: r.x + r.width / 2, cy: r.y + r.height / 2 });
+  }
+
+  /**
+   * Point the renderer at the document's crop, or at the crop tool's whole-image
+   * preview. Refits the view when what's shown changes shape.
+   */
+  private syncOutput() {
+    const renderer = this.renderer.get();
+    const image = docStore.get().image;
+    if (!renderer || !image) return;
+    const { width, height } = image;
+    const preview = this.geometryPreview.get();
+    const output = preview
+      ? frameOutput(preview, width, height)
+      : cropOutput(docStore.get().geometry, width, height);
+    renderer.setOutput(output);
+    this.fitRect = preview
+      ? straightenedBounds(frameOf(preview, width, height))
+      : { x: 0, y: 0, width: output.width, height: output.height };
+    const key = `${image.id}:${preview ? "frame" : "crop"}:${output.width}x${output.height}`;
+    if (key !== this.fitKey) {
+      this.fitKey = key;
+      this.fit();
+    }
   }
 
   actualSize() {
@@ -73,7 +126,10 @@ class Editor {
     this.setView(panBy(this.view.get(), dx, dy));
   }
 
-  /** Convert a pointer position (client coordinates) to image pixel coordinates. */
+  /**
+   * Convert a pointer position (client coordinates) to output pixel coordinates:
+   * the cropped image normally, frame coordinates while `geometryPreview` is set.
+   */
   clientToImage(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.canvas!.getBoundingClientRect();
     const { zoom, cx, cy } = this.view.get();

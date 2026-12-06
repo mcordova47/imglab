@@ -1,4 +1,5 @@
-import { setParam, withImage } from "../doc/document";
+import { rotate90, setCrop, setParam, setStraighten, withImage } from "../doc/document";
+import { cropOutput, frameOf } from "../doc/geometry";
 import { docStore } from "../doc/store";
 import { decodeImage, fileName, log, writeImage } from "../io/files";
 import type { Renderer } from "../render/Renderer";
@@ -45,9 +46,27 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
     setParam(setParam(d, op("brightness"), "amount", 10), op("contrast"), "amount", 25),
   );
   renderer.setOps(docStore.get().ops);
+
+  // Turn clockwise, straighten a little, and crop a centred 3000×3000 square cover.
+  docStore.update((d) => {
+    const turned = rotate90(d, 1);
+    const { fw, fh } = frameOf(turned.geometry, bitmap.width, bitmap.height);
+    const side = Math.min(3000, fw, fh);
+    const square = { x: (fw - side) / 2, y: (fh - side) / 2, width: side, height: side };
+    return setStraighten(setCrop(turned, square), 2);
+  });
+  const { image: ref, geometry } = docStore.get();
+  renderer.setOutput(cropOutput(geometry, ref!.width, ref!.height));
+  const expected = Math.min(3000, bitmap.width, bitmap.height);
+  log(`selftest: geometry ${JSON.stringify(geometry)}`);
+
   t0 = performance.now();
   const image = await renderer.exportRGBA();
-  log(`selftest: GPU export readback ${ms(t0)}`);
+  log(`selftest: GPU export readback ${ms(t0)} (${image.width}×${image.height})`);
+  if (image.width !== expected || image.height !== expected) {
+    log(`selftest: FAIL expected a ${expected}×${expected} export, got ${image.width}×${image.height}`);
+    return false;
+  }
   t0 = performance.now();
   await writeImage(output, image);
   log(`selftest: encode + write ${ms(t0)} → ${output}`);

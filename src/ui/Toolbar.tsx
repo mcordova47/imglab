@@ -1,6 +1,7 @@
 import { editor } from "../app/editor";
 import { useObservable } from "../app/observable";
 import { commands, isEnabled, runCommand } from "../commands/registry";
+import { outputSize } from "../doc/geometry";
 import { useDocument } from "../doc/store";
 import { tools } from "../tools/registry";
 
@@ -21,6 +22,9 @@ export function Toolbar() {
   const view = useObservable(editor.view);
   const activeTool = useObservable(editor.activeTool);
   const image = doc.image;
+  // The output size, live while the crop tool edits its draft.
+  const geometry = useObservable(editor.geometryPreview) ?? doc.geometry;
+  const size = image && outputSize(geometry, image.width, image.height);
 
   return (
     <header className="toolbar">
@@ -45,7 +49,7 @@ export function Toolbar() {
       {image && (
         <>
           <span className="meta">
-            {image.name} · {image.width}×{image.height}
+            {image.name} · {size!.width}×{size!.height}
           </span>
           <CommandButton id="view.fit" />
           <CommandButton id="view.actual" />

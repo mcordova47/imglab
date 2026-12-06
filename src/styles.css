@@ -196,3 +196,116 @@ button.active {
   border-color: var(--accent);
   color: #0b1a2e;
 }
+
+/* ── Crop tool ── */
+
+.overlay > .crop-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.crop-box {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+  outline: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 100000px rgba(0, 0, 0, 0.55);
+}
+
+.crop-thirds,
+.crop-thirds::before,
+.crop-thirds::after {
+  position: absolute;
+  pointer-events: none;
+}
+
+.crop-thirds {
+  inset: 0;
+}
+
+.crop-thirds::before {
+  content: "";
+  inset: 0 33.333%;
+  border-left: 1px solid rgba(255, 255, 255, 0.45);
+  border-right: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+.crop-thirds::after {
+  content: "";
+  inset: 33.333% 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.45);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+.crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  border-radius: 2px;
+}
+
+.crop-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  white-space: nowrap;
+  background: rgba(38, 38, 42, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  cursor: default;
+}
+
+.segmented {
+  display: flex;
+}
+
+.segmented button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+
+.segmented button:first-child {
+  border-radius: 5px 0 0 5px;
+  margin-left: 0;
+}
+
+.segmented button:last-child {
+  border-radius: 0 5px 5px 0;
+}
+
+.straighten {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+  color: var(--muted);
+}
+
+.straighten input {
+  width: 120px;
+  accent-color: var(--accent);
+}
+
+.straighten-value {
+  min-width: 40px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b1a2e;
+}
