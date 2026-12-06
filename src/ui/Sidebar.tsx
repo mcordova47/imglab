@@ -1,10 +1,12 @@
 import { resetOps, setParam, type OpInstance } from "../doc/document";
 import { docStore } from "../doc/store";
 import { getOp } from "../ops/registry";
-import type { ParamDef } from "../ops/types";
+import type { CurvesValue } from "../ops/spline";
+import type { CurveParamDef, NumberParamDef, ParamDef } from "../ops/types";
+import { CurveEditor } from "./CurveEditor";
 
-function ParamSlider({ op, param }: { op: OpInstance; param: ParamDef }) {
-  const value = op.params[param.key] ?? param.default;
+function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
+  const value = (op.params[param.key] as number | undefined) ?? param.default;
   const set = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v));
   return (
     <label className="param" onDoubleClick={() => set(param.default)} title="Double-click to reset">
@@ -22,6 +24,18 @@ function ParamSlider({ op, param }: { op: OpInstance; param: ParamDef }) {
   );
 }
 
+function CurveParam({ op, param }: { op: OpInstance; param: CurveParamDef }) {
+  const value = (op.params[param.key] as CurvesValue | undefined) ?? param.default;
+  // The only place curve edits reach the document: one update per pointermove.
+  const set = (v: CurvesValue) => docStore.update((d) => setParam(d, op.uid, param.key, v));
+  return <CurveEditor label={param.label} value={value} onChange={set} />;
+}
+
+/** Picks the control for a param by its kind. */
+function ParamControl({ op, param }: { op: OpInstance; param: ParamDef }) {
+  return param.kind === "curve" ? <CurveParam op={op} param={param} /> : <ParamSlider op={op} param={param} />;
+}
+
 export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disabled: boolean }) {
   return (
     <aside className={`sidebar ${disabled ? "disabled" : ""}`}>
@@ -34,7 +48,7 @@ export function Sidebar({ ops, disabled }: { ops: readonly OpInstance[]; disable
       {ops.map((op) => (
         <section key={op.uid} className="op">
           {getOp(op.opId).params.map((p) => (
-            <ParamSlider key={p.key} op={op} param={p} />
+            <ParamControl key={p.key} op={op} param={p} />
           ))}
         </section>
       ))}

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createOpInstance, type OpInstance } from "../doc/document";
 import { log } from "../io/files";
 import { opRegistry } from "../ops/registry";
+import { isCurveParam, type ParamValue } from "../ops/types";
 import type { Renderer } from "../render/Renderer";
 import { fixtureBitmap } from "./fixture";
 
@@ -10,15 +11,16 @@ interface Case {
   ops: OpInstance[];
 }
 
-/** Every op at each param's min and max, plus each op's own extra cases. */
+/** Every op at each numeric param's min and max, plus each op's own extra cases. */
 function cases(): Case[] {
   const out: Case[] = [];
   for (const def of opRegistry.values()) {
-    const make = (label: string, params: Record<string, number>) => {
+    const make = (label: string, params: Record<string, ParamValue>) => {
       const op = createOpInstance(def.id);
       out.push({ name: `${def.id}-${label}`, ops: [{ ...op, params: { ...op.params, ...params } }] });
     };
     for (const p of def.params) {
+      if (isCurveParam(p)) continue; // curves are covered by the op's own `tests`
       make(`${p.key}-min`, { [p.key]: p.min });
       make(`${p.key}-max`, { [p.key]: p.max });
     }
