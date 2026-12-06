@@ -69,8 +69,11 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
         `worst ${times[times.length - 1].toFixed(1)}ms`,
     );
   };
-  const slide = (opId: string, key: string, value: (i: number) => number) => (i: number) =>
-    docStore.update((d) => setParam(d, op(opId), key, value(i)));
+  // Each simulated drag is one undo group, like a real slider drag.
+  const slide = (opId: string, key: string, value: (i: number) => number) => (i: number) => {
+    docStore.update((d) => setParam(d, op(opId), key, value(i)), { group: `selftest:${opId}:${key}` });
+    if (i === 30) docStore.endGroup();
+  };
 
   // Only the dragged op is active in these (the others are at defaults and skipped).
   await drag("slider drag (saturation 0→60)", slide("saturation", "amount", (i) => i * 2));
@@ -133,6 +136,43 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   t0 = performance.now();
   await writeImage(output, image);
   log(`selftest: encode + write ${ms(t0)} → ${output}`);
+
+  // Undo: a whole grouped drag reverts in one step, and redo restores it.
+  const saturation = () => docStore.get().ops.find((o) => o.opId === "saturation")!.params.amount;
+  const beforeDrag = saturation();
+  for (let i = 0; i <= 30; i++) slide("saturation", "amount", (n) => n)(i);
+  const afterDrag = saturation();
+  docStore.undo();
+  const undone = saturation();
+  docStore.redo();
+  const redone = saturation();
+  docStore.undo(); // back to the exported state
+  if (beforeDrag !== 60 || afterDrag !== 30 || undone !== 60 || redone !== 30) {
+    log(`selftest: FAIL undo grouping (before ${beforeDrag}, after ${afterDrag}, undone ${undone}, redone ${redone})`);
+    return false;
+  }
+
+  // While compare (hold \) is on, export must still be the edited image.
+  renderer.setOps(docStore.get().ops);
+  renderer.setShowOriginal(true);
+  await renderer.flush();
+  const whileHeld = await renderer.exportRGBA();
+  const stillHeld = renderer.showingOriginal;
+  renderer.setShowOriginal(false);
+  if (!sameBytes(whileHeld.data, image.data) || !stillHeld) {
+    log(
+      `selftest: FAIL export while showing original (same pixels ${sameBytes(whileHeld.data, image.data)}, ` +
+        `still held ${stillHeld})`,
+    );
+    return false;
+  }
+  log("selftest: undo grouping OK; export while showing original is the edited image");
   log("selftest: PASS");
+  return true;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
 }

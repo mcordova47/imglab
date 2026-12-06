@@ -75,6 +75,7 @@ export class Renderer {
   private ops: readonly OpInstance[] = [];
   private view: View = { zoom: 1, cx: 0, cy: 0 };
   private output: OutputTransform = identityOutput(1, 1);
+  private showOriginal = false;
 
   private chainDirty = false;
   private displayDirty = true;
@@ -249,6 +250,18 @@ export class Renderer {
     this.schedule();
   }
 
+  get showingOriginal(): boolean {
+    return this.showOriginal;
+  }
+
+  /** While on, the op chain is skipped on screen and the unadjusted image is shown. Export ignores it. */
+  setShowOriginal(on: boolean) {
+    if (on === this.showOriginal) return;
+    this.showOriginal = on;
+    this.chainDirty = true;
+    this.schedule();
+  }
+
   setView(view: View) {
     this.view = view;
     this.displayDirty = true;
@@ -414,7 +427,7 @@ export class Renderer {
     );
     const usedScratch = new Set<string>();
     this.lastOpPasses = 0;
-    for (const op of this.ops) {
+    for (const op of this.showOriginal ? [] : this.ops) {
       if (!op.enabled) continue;
       const pipelines = this.opPipelines.get(op.opId);
       if (!pipelines) continue;
@@ -576,7 +589,11 @@ export class Renderer {
     const [a, b, c, d, e, f] = this.output.toSource;
     const toSource = [a * sx, b * sx, c * sy, d * sy, e, f];
     const encoder = this.device.createCommandEncoder();
-    if (this.chainDirty || !this.result) this.encodeChain(encoder);
+    // Export is always the edited image, even while the original is being shown.
+    const showOriginal = this.showOriginal;
+    this.showOriginal = false;
+    if (showOriginal || this.chainDirty || !this.result) this.encodeChain(encoder);
+    this.showOriginal = showOriginal;
     const result = this.result!;
     const params = this.device.createBuffer({
       size: 8 * 4,
@@ -616,6 +633,10 @@ export class Renderer {
     });
     encoder.copyTextureToBuffer({ texture: out }, { buffer, bytesPerRow }, [width, height]);
     this.device.queue.submit([encoder.finish()]);
+    if (showOriginal) {
+      this.chainDirty = true; // put the original back on screen
+      this.schedule();
+    }
 
     await buffer.mapAsync(GPUMapMode.READ);
     const mapped = new Uint8Array(buffer.getMappedRange());

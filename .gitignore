@@ -25,3 +25,6 @@ dist-ssr
 
 # Golden-test failures (inspect, don't commit)
 *.actual.png
+
+# Agent worktrees
+.claude/worktrees/

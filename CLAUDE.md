@@ -6,6 +6,7 @@ A Mac image editor (a personal replacement for the parts of Affinity I use) buil
 
 - `npm run tauri dev`: run the app (hot-reloads the UI, rebuilds Rust on change)
 - `npx tsc --noEmit`: type-check
+- `npm run test:unit`: unit tests (vitest) for pure logic such as the undo history. Tests sit next to the code as `*.test.ts`.
 - `npm run test:golden`: render every op on a fixed test image and compare with `tests/golden/*.png`. It exits non-zero on failure and writes `<name>.actual.png` next to the reference. A new op's references are written on its first run. **Look at new or changed references before committing them.** After an intentional visual change, run `npm run test:golden:update`.
 - Self-test on a real photo (load, simulated slider drag, export, timings):
   ```
@@ -27,7 +28,7 @@ Each feature should mostly add files, not edit shared ones. This is what lets se
 
 Shared pieces:
 - [src/doc/document.ts](src/doc/document.ts): the document types and the pure edit functions.
-- [src/doc/store.ts](src/doc/store.ts): the current document.
+- [src/doc/store.ts](src/doc/store.ts): the current document and its undo history. Every `docStore.update` is one undo step. For a continuous gesture (a drag), pass `{ group: "<key>" }` on each update and call `docStore.endGroup()` when it ends, so the whole gesture is one step.
 - [src/app/editor.ts](src/app/editor.ts): non-document state (renderer, view, active tool, status) and actions (open, export, zoom).
 - [src/ui/](src/ui/): Toolbar, Viewport (canvas and pointer routing to the active tool), Sidebar, keyboard routing.
 - [src/render/](src/render/): the only code that touches the GPU.

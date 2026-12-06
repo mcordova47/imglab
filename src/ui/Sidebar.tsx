@@ -8,6 +8,14 @@ import { CurveEditor } from "./CurveEditor";
 function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
   const value = (op.params[param.key] as number | undefined) ?? param.default;
   const set = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v));
+  // A drag, or a run of arrow-key nudges, on one slider is one undo step. The step
+  // ends when the pointer is released or the slider loses focus.
+  const group = `param:${op.uid}:${param.key}`;
+  const drag = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v), { group });
+  const startDrag = () => {
+    docStore.endGroup();
+    window.addEventListener("pointerup", docStore.endGroup, { once: true });
+  };
   return (
     <label className="param" onDoubleClick={() => set(param.default)} title="Double-click to reset">
       <span className="param-label">{param.label}</span>
@@ -18,7 +26,9 @@ function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
         max={param.max}
         step={param.step ?? 1}
         value={value}
-        onChange={(e) => set(Number(e.target.value))}
+        onChange={(e) => drag(Number(e.target.value))}
+        onPointerDown={startDrag}
+        onBlur={docStore.endGroup}
       />
     </label>
   );
@@ -26,9 +36,19 @@ function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
 
 function CurveParam({ op, param }: { op: OpInstance; param: CurveParamDef }) {
   const value = (op.params[param.key] as CurvesValue | undefined) ?? param.default;
-  // The only place curve edits reach the document: one update per pointermove.
-  const set = (v: CurvesValue) => docStore.update((d) => setParam(d, op.uid, param.key, v));
-  return <CurveEditor label={param.label} value={value} onChange={set} />;
+  // The only place curve edits reach the document: one update per pointermove, grouped
+  // so a whole press (adding a point and dragging it) is one undo step.
+  const group = `curve:${op.uid}:${param.key}`;
+  const set = (v: CurvesValue) => docStore.update((d) => setParam(d, op.uid, param.key, v), { group });
+  const startGesture = () => {
+    docStore.endGroup();
+    window.addEventListener("pointerup", docStore.endGroup, { once: true });
+  };
+  return (
+    <div onPointerDownCapture={startGesture}>
+      <CurveEditor label={param.label} value={value} onChange={set} />
+    </div>
+  );
 }
 
 /** Picks the control for a param by its kind. */

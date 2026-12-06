@@ -11,6 +11,7 @@ export function App() {
   useKeyboardShortcuts();
   const doc = useDocument();
   const status = useObservable(editor.status);
+  const showOriginal = useObservable(editor.showOriginal);
   return (
     <div className="app">
       <Toolbar />
@@ -19,7 +20,10 @@ export function App() {
         <Viewport />
         <Sidebar ops={doc.ops} disabled={!doc.image} />
       </main>
-      <footer className="statusbar">{status}</footer>
+      <footer className="statusbar">
+        {showOriginal && <span className="status-hint">Original</span>}
+        {status}
+      </footer>
     </div>
   );
 }
