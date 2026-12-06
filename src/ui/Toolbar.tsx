@@ -5,6 +5,7 @@ import { commands, isEnabled, runCommand } from "../commands/registry";
 import { outputSize } from "../doc/geometry";
 import { useDocument } from "../doc/store";
 import { tools } from "../tools/registry";
+import { ForegroundSwatch } from "./ForegroundSwatch";
 
 /** A toolbar button for a registered command. Re-renders with the document, so `enabled` stays current. */
 function CommandButton({ id }: { id: string }) {
@@ -51,6 +52,7 @@ export function Toolbar() {
           ))}
         </div>
       )}
+      <ForegroundSwatch />
       <span className="spacer" />
       {canvas && (
         <>

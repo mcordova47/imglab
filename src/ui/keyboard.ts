@@ -8,7 +8,7 @@ const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
   (t.isContentEditable ||
     t instanceof HTMLTextAreaElement ||
-    (t instanceof HTMLInputElement && !["range", "checkbox", "button"].includes(t.type)));
+    (t instanceof HTMLInputElement && !["range", "checkbox", "button", "color"].includes(t.type)));
 
 /** Routes key presses to command shortcuts and tool shortcuts. Mount once. */
 export function useKeyboardShortcuts() {
