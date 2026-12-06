@@ -1,0 +1,127 @@
+import { withImage } from "../doc/document";
+import { docStore } from "../doc/store";
+import {
+  decodeImage,
+  fileName,
+  log,
+  pickExportPath,
+  pickImagePath,
+  writeImage,
+} from "../io/files";
+import { Renderer, type View } from "../render/Renderer";
+import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
+import { Observable } from "./observable";
+
+/**
+ * Editor-wide state and actions that aren't part of the document: the renderer,
+ * the view (zoom/pan), the active tool, and the status line. Commands, tools and
+ * UI components all go through this, so none of them need to know about each other.
+ */
+class Editor {
+  readonly renderer = new Observable<Renderer | null>(null);
+  readonly view = new Observable<View>({ zoom: 1, cx: 0, cy: 0 });
+  readonly activeTool = new Observable<string>("hand");
+  readonly status = new Observable<string>("");
+  readonly fatal = new Observable<string | null>(null);
+
+  private canvas: HTMLCanvasElement | null = null;
+
+  /** Called once by the Viewport with its canvas. Resolves to null if WebGPU fails. */
+  async attach(canvas: HTMLCanvasElement): Promise<Renderer | null> {
+    this.canvas = canvas;
+    try {
+      const r = await Renderer.create(canvas);
+      r.device.lost.then((info) => this.fatal.set(`The GPU device was lost: ${info.message}`));
+      r.device.addEventListener("uncapturederror", (e) =>
+        log(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`),
+      );
+      r.setOps(docStore.get().ops);
+      docStore.subscribe(() => r.setOps(docStore.get().ops));
+      this.renderer.set(r);
+      return r;
+    } catch (e) {
+      this.fatal.set(String((e as Error)?.message ?? e));
+      return null;
+    }
+  }
+
+  // ── View ────────────────────────────────────────────────────────────────
+
+  canvasSize(): Size {
+    return { width: this.canvas?.clientWidth ?? 1, height: this.canvas?.clientHeight ?? 1 };
+  }
+
+  setView(view: View) {
+    this.view.set(view);
+    this.renderer.get()?.setView(view);
+  }
+
+  fit() {
+    const size = this.renderer.get()?.imageSize;
+    if (size) this.setView(fitView(size, this.canvasSize()));
+  }
+
+  actualSize() {
+    this.setView(actualSizeView(this.view.get()));
+  }
+
+  zoomAt(factor: number, x: number, y: number) {
+    this.setView(zoomAt(this.view.get(), factor, x, y, this.canvasSize()));
+  }
+
+  panBy(dx: number, dy: number) {
+    this.setView(panBy(this.view.get(), dx, dy));
+  }
+
+  /** Convert a pointer position (client coordinates) to image pixel coordinates. */
+  clientToImage(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas!.getBoundingClientRect();
+    const { zoom, cx, cy } = this.view.get();
+    return {
+      x: (clientX - rect.left - rect.width / 2) / zoom + cx,
+      y: (clientY - rect.top - rect.height / 2) / zoom + cy,
+    };
+  }
+
+  // ── Files ───────────────────────────────────────────────────────────────
+
+  async openPath(path: string) {
+    const renderer = this.renderer.get();
+    if (!renderer) return;
+    this.status.set(`Opening ${fileName(path)}…`);
+    try {
+      const bitmap = await decodeImage(path);
+      renderer.setImage(bitmap);
+      docStore.update((d) =>
+        withImage(d, { id: path, name: fileName(path), width: bitmap.width, height: bitmap.height }),
+      );
+      bitmap.close();
+      this.fit();
+      this.status.set("");
+    } catch (e) {
+      this.status.set(`Couldn't open ${fileName(path)}: ${e}`);
+    }
+  }
+
+  async openDialog() {
+    const path = await pickImagePath();
+    if (path) await this.openPath(path);
+  }
+
+  async exportImage() {
+    const renderer = this.renderer.get();
+    const image = docStore.get().image;
+    if (!renderer || !image) return;
+    const path = await pickExportPath(image.name);
+    if (!path) return;
+    this.status.set("Exporting…");
+    try {
+      await writeImage(path, await renderer.exportRGBA());
+      this.status.set(`Exported ${fileName(path)}`);
+    } catch (e) {
+      this.status.set(`Export failed: ${e}`);
+    }
+  }
+}
+
+export const editor = new Editor();

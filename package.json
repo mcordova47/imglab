@@ -8,7 +8,11 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "pretauri": "node scripts/check-env.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:golden": "IMGLAB_TEST=golden tauri dev",
+    "test:golden:update": "IMGLAB_TEST=golden IMGLAB_GOLDEN_UPDATE=1 tauri dev",
+    "pretest:golden": "node scripts/check-env.mjs",
+    "pretest:golden:update": "node scripts/check-env.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

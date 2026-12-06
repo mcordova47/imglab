@@ -70,25 +70,105 @@ fn log(message: String) {
     println!("[imglab] {message}");
 }
 
+/// Which automated test (if any) the UI should run on startup. See src/testing/.
 #[derive(Serialize)]
-struct SelfTest {
-    input: String,
-    output: String,
-}
-
-/// When IMGLAB_SELFTEST_IN / IMGLAB_SELFTEST_OUT are set, the UI runs a scripted
-/// load → adjust → export pass, logs timings, and quits.
-#[tauri::command]
-fn selftest_config() -> Option<SelfTest> {
-    Some(SelfTest {
-        input: std::env::var("IMGLAB_SELFTEST_IN").ok()?,
-        output: std::env::var("IMGLAB_SELFTEST_OUT").ok()?,
-    })
+#[serde(tag = "mode", rename_all = "lowercase")]
+enum TestConfig {
+    /// IMGLAB_SELFTEST_IN / IMGLAB_SELFTEST_OUT: load → adjust → export, with timings.
+    Selftest { input: String, output: String },
+    /// IMGLAB_TEST=golden (IMGLAB_GOLDEN_UPDATE=1 to rewrite references).
+    Golden { update: bool },
 }
 
 #[tauri::command]
-fn quit(app: AppHandle) {
-    app.exit(0);
+fn test_config() -> Option<TestConfig> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let (Some(input), Some(output)) = (var("IMGLAB_SELFTEST_IN"), var("IMGLAB_SELFTEST_OUT")) {
+        return Some(TestConfig::Selftest { input, output });
+    }
+    if var("IMGLAB_TEST").as_deref() == Some("golden") {
+        return Some(TestConfig::Golden { update: var("IMGLAB_GOLDEN_UPDATE").is_some() });
+    }
+    None
+}
+
+fn golden_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/golden")
+}
+
+/// Channel differences up to this much (out of 255) count as equal, to absorb GPU rounding.
+const GOLDEN_TOLERANCE: u8 = 2;
+
+#[derive(Serialize)]
+struct GoldenResult {
+    /// "match", "mismatch", or "written" (new or updated reference).
+    status: &'static str,
+    max_diff: u8,
+    diff_pixels: usize,
+}
+
+/// Compare raw RGBA8 pixels (request body) with tests/golden/<x-name>.png.
+/// Writes the reference if it's missing or x-update is "1"; on mismatch, saves
+/// <name>.actual.png next to it for inspection.
+#[tauri::command]
+async fn golden_compare(request: ipc::Request<'_>) -> Result<GoldenResult, String> {
+    let ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("golden_compare expects a raw byte body".into());
+    };
+    let header = |key: &str| -> Result<String, String> {
+        Ok(request
+            .headers()
+            .get(key)
+            .ok_or_else(|| format!("missing header {key}"))?
+            .to_str()
+            .map_err(|e| e.to_string())?
+            .to_owned())
+    };
+    let name = header("x-name")?;
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("bad golden name {name}"));
+    }
+    let width: u32 = header("x-width")?.parse().map_err(|_| "bad x-width")?;
+    let height: u32 = header("x-height")?.parse().map_err(|_| "bad x-height")?;
+    let update = header("x-update").is_ok_and(|v| v == "1");
+    let actual = RgbaImage::from_raw(width, height, bytes.clone())
+        .ok_or("pixel buffer does not match width × height")?;
+
+    let dir = golden_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let reference_path = dir.join(format!("{name}.png"));
+    let actual_path = dir.join(format!("{name}.actual.png"));
+    let _ = std::fs::remove_file(&actual_path);
+
+    if update || !reference_path.exists() {
+        actual.save(&reference_path).map_err(|e| e.to_string())?;
+        return Ok(GoldenResult { status: "written", max_diff: 0, diff_pixels: 0 });
+    }
+
+    let reference = image::open(&reference_path).map_err(|e| e.to_string())?.to_rgba8();
+    if reference.dimensions() != actual.dimensions() {
+        actual.save(&actual_path).map_err(|e| e.to_string())?;
+        return Ok(GoldenResult { status: "mismatch", max_diff: 255, diff_pixels: usize::MAX });
+    }
+    let mut max_diff = 0u8;
+    let mut diff_pixels = 0usize;
+    for (a, r) in actual.pixels().zip(reference.pixels()) {
+        let d = a.0.iter().zip(r.0.iter()).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+        max_diff = max_diff.max(d);
+        if d > GOLDEN_TOLERANCE {
+            diff_pixels += 1;
+        }
+    }
+    if diff_pixels > 0 {
+        actual.save(&actual_path).map_err(|e| e.to_string())?;
+        return Ok(GoldenResult { status: "mismatch", max_diff, diff_pixels });
+    }
+    Ok(GoldenResult { status: "match", max_diff, diff_pixels })
+}
+
+#[tauri::command]
+fn quit(app: AppHandle, code: Option<i32>) {
+    app.exit(code.unwrap_or(0));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -99,7 +179,8 @@ pub fn run() {
             read_file,
             write_image,
             log,
-            selftest_config,
+            test_config,
+            golden_compare,
             quit
         ])
         .run(tauri::generate_context!())

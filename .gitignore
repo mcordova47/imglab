@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Golden-test failures (inspect, don't commit)
+*.actual.png

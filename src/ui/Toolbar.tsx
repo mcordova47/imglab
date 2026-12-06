@@ -1,0 +1,57 @@
+import { editor } from "../app/editor";
+import { useObservable } from "../app/observable";
+import { commands, isEnabled, runCommand } from "../commands/registry";
+import { useDocument } from "../doc/store";
+import { tools } from "../tools/registry";
+
+/** A toolbar button for a registered command. Re-renders with the document, so `enabled` stays current. */
+function CommandButton({ id }: { id: string }) {
+  const c = commands.get(id);
+  if (!c) return null;
+  return (
+    <button onClick={() => runCommand(id)} disabled={!isEnabled(id)} title={c.shortcut?.replace("Mod+", "⌘")}>
+      {c.label}
+    </button>
+  );
+}
+
+export function Toolbar() {
+  const doc = useDocument();
+  useObservable(editor.renderer); // re-render once the GPU is ready
+  const view = useObservable(editor.view);
+  const activeTool = useObservable(editor.activeTool);
+  const image = doc.image;
+
+  return (
+    <header className="toolbar">
+      <CommandButton id="file.open" />
+      <CommandButton id="file.export" />
+      {/* Only show tool buttons once there's a choice to make. */}
+      {tools.length > 1 && (
+        <div className="tools">
+          {tools.map((t) => (
+            <button
+              key={t.id}
+              className={t.id === activeTool ? "active" : ""}
+              onClick={() => editor.activeTool.set(t.id)}
+              title={t.shortcut?.toUpperCase()}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <span className="spacer" />
+      {image && (
+        <>
+          <span className="meta">
+            {image.name} · {image.width}×{image.height}
+          </span>
+          <CommandButton id="view.fit" />
+          <CommandButton id="view.actual" />
+          <span className="meta zoom">{Math.round(view.zoom * window.devicePixelRatio * 100)}%</span>
+        </>
+      )}
+    </header>
+  );
+}

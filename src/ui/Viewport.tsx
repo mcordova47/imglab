@@ -1,0 +1,95 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useEffect, useRef, useState } from "react";
+import { editor } from "../app/editor";
+import { useObservable } from "../app/observable";
+import { useDocument } from "../doc/store";
+import { isImagePath } from "../io/files";
+import { runTestsIfRequested } from "../testing/run";
+import { getTool } from "../tools/registry";
+
+/** The canvas: GPU setup, resizing, trackpad zoom/pan, drag-and-drop, and the active tool. */
+export function Viewport() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const doc = useDocument();
+  const fatal = useObservable(editor.fatal);
+  const tool = getTool(useObservable(editor.activeTool));
+  const [dropHover, setDropHover] = useState(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const sizeCanvas = () => {
+      canvas.width = Math.round(canvas.clientWidth * window.devicePixelRatio);
+      canvas.height = Math.round(canvas.clientHeight * window.devicePixelRatio);
+      editor.renderer.get()?.canvasResized();
+    };
+    sizeCanvas();
+    const observer = new ResizeObserver(sizeCanvas);
+    observer.observe(canvas);
+    editor.attach(canvas).then((r) => r && runTestsIfRequested(r));
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    // Trackpad: pinch (reported as ctrl+wheel) or ⌘+scroll zooms; two-finger scroll pans.
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = canvas.getBoundingClientRect();
+        const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
+        editor.zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
+      } else {
+        editor.panBy(-e.deltaX, -e.deltaY);
+      }
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
+
+  useEffect(() => {
+    const unlisten = getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      setDropHover(p.type === "enter" || p.type === "over");
+      if (p.type === "drop") {
+        const path = p.paths.find(isImagePath);
+        if (path) editor.openPath(path);
+      }
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!doc.image || e.button !== 0) return;
+    const handlers = tool.onPointerDown?.(e.nativeEvent);
+    if (!handlers) return;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => handlers.move?.(ev);
+    const up = (ev: PointerEvent) => {
+      handlers.up?.(ev);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+
+  const Overlay = tool.Overlay;
+  return (
+    <div className="canvas-wrap" style={{ cursor: tool.cursor }} onPointerDown={onPointerDown}>
+      <canvas ref={canvasRef} />
+      {doc.image && Overlay && (
+        <div className="overlay">
+          <Overlay />
+        </div>
+      )}
+      {!doc.image && !fatal && <div className="empty">Drop a photo here, or press ⌘O</div>}
+      {dropHover && <div className="drop-hover">Drop to open</div>}
+      {fatal && <div className="empty error">{fatal}</div>}
+    </div>
+  );
+}
