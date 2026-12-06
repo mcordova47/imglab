@@ -14,7 +14,8 @@
     "pretest:golden": "node scripts/check-env.mjs",
     "pretest:golden:update": "node scripts/check-env.mjs",
     "selftest": "node scripts/dev.mjs",
-    "preselftest": "node scripts/check-env.mjs"
+    "preselftest": "node scripts/check-env.mjs",
+    "test:unit": "vitest run"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -29,6 +30,7 @@
     "@vitejs/plugin-react": "^6.0.2",
     "@webgpu/types": "^0.1.74",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }

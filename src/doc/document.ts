@@ -12,7 +12,7 @@ import {
 
 /**
  * The document is plain, immutable data. Every edit returns a new Document;
- * nothing mutates one in place. (Undo/redo will be a list of these.)
+ * nothing mutates one in place. Undo/redo is a history of these (see history.ts).
  *
  * Pixel data isn't stored here — only a reference to it. The renderer owns pixels.
  */

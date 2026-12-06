@@ -43,6 +43,8 @@ class Editor {
   readonly geometryPreview = new Observable<Geometry | null>(null);
   /** True while the export size popover is open. */
   readonly exportPrompt = new Observable(false);
+  /** True while the original (no adjustments) is shown for comparison. */
+  readonly showOriginal = new Observable<boolean>(false);
 
   private canvas: HTMLCanvasElement | null = null;
   /** What Fit frames, in output coordinates, and what it was last fitted for. */
@@ -142,6 +144,11 @@ class Editor {
     };
   }
 
+  setShowOriginal(on: boolean) {
+    this.showOriginal.set(on);
+    this.renderer.get()?.setShowOriginal(on);
+  }
+
   // ── Files ───────────────────────────────────────────────────────────────
 
   async openPath(path: string) {
@@ -151,8 +158,9 @@ class Editor {
     try {
       const bitmap = await decodeImage(path);
       renderer.setImage(bitmap);
-      docStore.update((d) =>
-        withImage(d, { id: path, name: fileName(path), width: bitmap.width, height: bitmap.height }),
+      // A new image starts a fresh history; opening isn't undoable.
+      docStore.reset(
+        withImage(docStore.get(), { id: path, name: fileName(path), width: bitmap.width, height: bitmap.height }),
       );
       bitmap.close();
       this.fit();

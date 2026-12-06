@@ -75,6 +75,7 @@ export class Renderer {
   private ops: readonly OpInstance[] = [];
   private view: View = { zoom: 1, cx: 0, cy: 0 };
   private output: OutputTransform = identityOutput(1, 1);
+  private showOriginal = false;
 
   private chainDirty = false;
   private displayDirty = true;
@@ -249,6 +250,14 @@ export class Renderer {
     this.schedule();
   }
 
+  /** While on, the op chain is skipped and the unadjusted image is shown. */
+  setShowOriginal(on: boolean) {
+    if (on === this.showOriginal) return;
+    this.showOriginal = on;
+    this.chainDirty = true;
+    this.schedule();
+  }
+
   setView(view: View) {
     this.view = view;
     this.displayDirty = true;
@@ -414,7 +423,7 @@ export class Renderer {
     );
     const usedScratch = new Set<string>();
     this.lastOpPasses = 0;
-    for (const op of this.ops) {
+    for (const op of this.showOriginal ? [] : this.ops) {
       if (!op.enabled) continue;
       const pipelines = this.opPipelines.get(op.opId);
       if (!pipelines) continue;

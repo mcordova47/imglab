@@ -182,6 +182,11 @@ canvas {
   border-top: 1px solid var(--border);
 }
 
+.status-hint {
+  float: right;
+  color: var(--text);
+}
+
 .overlay {
   position: absolute;
   inset: 0;

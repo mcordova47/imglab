@@ -8,6 +8,14 @@ import { CurveEditor } from "./CurveEditor";
 function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
   const value = (op.params[param.key] as number | undefined) ?? param.default;
   const set = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v));
+  // A drag, or a run of arrow-key nudges, on one slider is one undo step. The step
+  // ends when the pointer is released or the slider loses focus.
+  const group = `param:${op.uid}:${param.key}`;
+  const drag = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v), { group });
+  const startDrag = () => {
+    docStore.endGroup();
+    window.addEventListener("pointerup", docStore.endGroup, { once: true });
+  };
   return (
     <label className="param" onDoubleClick={() => set(param.default)} title="Double-click to reset">
       <span className="param-label">{param.label}</span>
@@ -18,7 +26,9 @@ function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
         max={param.max}
         step={param.step ?? 1}
         value={value}
-        onChange={(e) => set(Number(e.target.value))}
+        onChange={(e) => drag(Number(e.target.value))}
+        onPointerDown={startDrag}
+        onBlur={docStore.endGroup}
       />
     </label>
   );
