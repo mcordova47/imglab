@@ -6,6 +6,7 @@ import { useDocument } from "../doc/store";
 import { isImagePath, isProjectPath } from "../io/files";
 import { runTestsIfRequested } from "../testing/run";
 import { getTool } from "../tools/registry";
+import { SelectionAnts } from "./SelectionAnts";
 
 /** The canvas: GPU setup, resizing, trackpad zoom/pan, drag-and-drop, and the active tool. */
 export function Viewport() {
@@ -98,6 +99,7 @@ export function Viewport() {
       onPointerLeave={(e) => tool.onPointerLeave?.(e.nativeEvent)}
     >
       <canvas ref={canvasRef} />
+      {doc.canvas && <SelectionAnts />}
       {doc.canvas && Overlay && (
         <div className="overlay">
           <Overlay />
