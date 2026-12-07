@@ -12,6 +12,7 @@ import {
   type LayerMask,
 } from "../doc/document";
 import { addMask, deleteMask, setMaskEnabled } from "../doc/paint";
+import { RemoveBackgroundButton } from "./RemoveBackgroundButton";
 import { addPaintLayer } from "../commands/paint.command";
 import { docStore, useDocument } from "../doc/store";
 import { BLEND_GROUPS, BLEND_MODES } from "../render/blendModes";
@@ -360,6 +361,7 @@ function LayerProps({ layer }: { layer: Layer }) {
           </button>
         )}
       </div>
+      <RemoveBackgroundButton layer={layer} />
     </div>
   );
 }

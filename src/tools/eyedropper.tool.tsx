@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { foregroundColor } from "../app/colors";
+import { colorPick, foregroundColor } from "../app/colors";
 import { editor } from "../app/editor";
 import { Observable, useObservable } from "../app/observable";
 import { apply, type Point } from "../doc/geometry";
@@ -85,9 +85,18 @@ async function read() {
   if (pointer) loupe.set({ ...pointer, color });
   if (commitSeq !== null && readSeq >= commitSeq) {
     commitSeq = null;
-    if (color) foregroundColor.set(toHex(color));
+    if (color) commit(toHex(color));
   }
   if (target && target.seq !== readSeq) schedule();
+}
+
+/** A picked colour: to whoever asked for a pick (then back to their tool), or the foreground colour. */
+function commit(hex: string) {
+  const pick = colorPick.get();
+  if (!pick) return foregroundColor.set(hex);
+  colorPick.set(null);
+  pick.apply(hex);
+  editor.activeTool.set(pick.returnTo);
 }
 
 /** Show the loupe at the pointer and sample there. */
@@ -108,6 +117,7 @@ function hide() {
 editor.activeTool.subscribe(() => {
   if (editor.activeTool.get() === "eyedropper") return;
   commitSeq = null;
+  colorPick.set(null); // a pick someone asked for ends with the tool
   hide();
 });
 const resample = () => {

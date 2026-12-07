@@ -334,6 +334,32 @@ button.active {
   color: #0b1a2e;
 }
 
+/* An op's colour param (src/ui/ColorParam.tsx) */
+.param-color {
+  align-items: center;
+}
+
+.param-color-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.param-color input {
+  grid-column: auto;
+  width: 30px;
+}
+
+button.pipette {
+  width: 22px;
+  height: 22px;
+}
+
+button.pipette.active,
+button.pipette.active:hover:not(:disabled) {
+  color: var(--accent);
+}
+
 /* Curve editor (src/ui/CurveEditor.tsx) */
 .curve-editor {
   padding: 8px 0;
@@ -774,6 +800,17 @@ button.icon-button:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* Remove background (src/ui/RemoveBackgroundButton.tsx), on its own row under Mask */
+.remove-background-row {
+  padding: 0 0 4px;
+}
+
+.remove-background {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 /* Foreground colour swatch in the toolbar (src/ui/ForegroundSwatch.tsx) */

@@ -4,6 +4,7 @@ import { getOp } from "../ops/registry";
 import type { CurvesValue } from "../ops/spline";
 import type { CurveParamDef, NumberParamDef, ParamDef } from "../ops/types";
 import { AdjustmentSection } from "./AdjustmentSection";
+import { ColorParam } from "./ColorParam";
 import { CurveEditor } from "./CurveEditor";
 import { hasHistogram, OpHistogram } from "./OpHistogram";
 
@@ -55,6 +56,7 @@ function CurveParam({ op, param }: { op: OpInstance; param: CurveParamDef }) {
 
 /** Picks the control for a param by its kind. A lone slider named like its section needs no label. */
 function ParamControl({ op, param }: { op: OpInstance; param: ParamDef }) {
+  if (param.kind === "color") return <ColorParam op={op} param={param} />;
   if (param.kind === "curve") return <CurveParam op={op} param={param} />;
   const def = getOp(op.opId);
   return <ParamSlider op={op} param={param} hideLabel={def.params.length === 1 && param.label === def.name} />;
