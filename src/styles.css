@@ -201,6 +201,103 @@ canvas {
   accent-color: var(--accent);
 }
 
+/* Adjustment sections (src/ui/AdjustmentSection.tsx): a header row, then the controls while open. */
+.adjustments .op {
+  border-top: 1px solid var(--border);
+}
+
+.op-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.op-header .op-name {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.op.closed .op-name {
+  color: var(--muted);
+}
+
+.op-header:hover .op-name {
+  color: var(--text);
+}
+
+.op-twisty {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* A section whose values differ from the defaults. */
+.op-changed {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+button.icon-button.op-reset {
+  margin-left: auto;
+  width: 18px;
+  height: 18px;
+  visibility: hidden;
+}
+
+.op-header:hover button.icon-button.op-reset {
+  visibility: visible;
+}
+
+.op-body {
+  padding-bottom: 6px;
+}
+
+.op-body > .param:first-child {
+  padding-top: 0;
+}
+
+/* A histogram of the op's input, with its points marked (src/ui/OpHistogram.tsx). */
+.op-histogram {
+  display: block;
+  width: 100%;
+  height: 48px;
+  margin: 4px 0 0;
+  background: #1f1f23;
+  border-radius: 3px;
+}
+
+.op-histogram-bars {
+  fill: #6c6c75;
+}
+
+.op-histogram-clip {
+  fill: rgba(0, 0, 0, 0.35);
+}
+
+.op-histogram-marker {
+  stroke-width: 1;
+}
+
+.op-histogram-marker.black {
+  stroke: #000;
+}
+
+.op-histogram-marker.mid {
+  stroke: #9a9aa3;
+}
+
+.op-histogram-marker.white {
+  stroke: #fff;
+}
+
 .statusbar {
   min-height: 22px;
   padding: 3px 10px;

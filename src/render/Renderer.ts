@@ -1,5 +1,6 @@
 import { identityOutput, type Affine, type OutputTransform } from "../doc/geometry";
 import {
+  findLayer,
   pixelSourceId,
   type Effect,
   type GroupLayer,
@@ -18,6 +19,7 @@ import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spl
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
 import { blendModeIndex } from "./blendModes";
 import { DistanceFields } from "./distanceField";
+import { Histograms } from "./histogram";
 import { PaintRasterizer } from "./paint";
 import {
   COMPOSITE_SHADER,
@@ -365,6 +367,7 @@ export class Renderer {
   private readonly effectPipeline: GPUComputePipeline;
   private readonly distance: DistanceFields;
   private readonly paint: PaintRasterizer;
+  private readonly histograms: Histograms;
   /** Bound in place of a mask's texture when the layer has none. */
   private readonly noMask: GPUTextureView;
   private readonly mipPipeline: GPURenderPipeline;
@@ -438,6 +441,7 @@ export class Renderer {
     this.compositePipeline = compute("composite", COMPOSITE_SHADER, "auto");
     this.effectPipeline = compute("effect", EFFECT_SHADER, "auto");
     this.distance = new DistanceFields(device, (label, code) => compute(label, code, "auto"));
+    this.histograms = new Histograms(device, (label, code) => compute(label, code, "auto"));
     this.paint = new PaintRasterizer(
       device,
       {
@@ -1742,5 +1746,40 @@ export class Renderer {
     const n = width * height;
     const rgb = sum.map((v) => (alpha > 0 ? Math.round(toSrgb(v / alpha) * 255) : 0));
     return [rgb[0], rgb[1], rgb[2], Math.round((alpha / n) * 255)];
+  }
+
+  // ── Histogram (levels) ───────────────────────────────────────────────────
+
+  /**
+   * A 256-bin luminance histogram (see histogram.ts) of what the op `opUid` of layer
+   * `layerId` receives: the layer's pixels (for a group, its composited children)
+   * with the layer's earlier ops applied. Null if there's no such layer or op, or
+   * nothing to count yet.
+   *
+   * On demand, not part of a frame: it evaluates a stand-in for the layer (its
+   * children come from the cache) and counts a strided sample of at most 1024²
+   * pixels, then drops the stand-in's textures.
+   */
+  async histogram(layerId: string, opUid: string): Promise<Uint32Array | null> {
+    const layer = this.scene.canvas ? findLayer(this.scene.root, layerId) : null;
+    const index = layer?.ops.findIndex((op) => op.uid === opUid) ?? -1;
+    if (!layer || index < 0) return null;
+    const probe = { ...layer, id: `histogram:${layer.id}`, ops: layer.ops.slice(0, index) } as Layer;
+    // The stand-in's passes aren't the scene's: keep the counters the tests read.
+    const counters = [this.lastOpPasses, this.lastComposites, this.lastEffectPasses] as const;
+    const encoder = this.device.createCommandEncoder();
+    const rendered = this.renderLayer(encoder, probe);
+    const counting = rendered && this.histograms.encode(encoder, rendered.view, rendered.width, rendered.height);
+    [this.lastOpPasses, this.lastComposites, this.lastEffectPasses] = counters;
+    this.device.queue.submit([encoder.finish()]);
+    const bins = counting ? await counting.read() : null;
+    for (const cache of [this.layerCache, this.groupCache]) {
+      cache.get(probe.id)?.result?.texture.destroy();
+      cache.delete(probe.id);
+    }
+    this.paintAdjustCache.get(probe.id)?.result.texture.destroy();
+    this.paintAdjustCache.delete(probe.id);
+    this.paint.drop(`paint:${probe.id}`);
+    return bins;
   }
 }
