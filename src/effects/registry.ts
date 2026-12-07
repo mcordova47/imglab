@@ -5,11 +5,10 @@ const modules = import.meta.glob<{ default: EffectDef }>("./*.effect.ts", { eage
 
 const registry = new Map<string, EffectDef>(Object.values(modules).map((m) => [m.default.kind, m.default]));
 
-/** Every effect kind, in the order the Effects section lists them (behind first, then by `order`). */
+/** Every effect kind, in the order the Effects section lists them (see `listOrder` in EffectDef). */
 export function effectDefs(): EffectDef[] {
-  return [...registry.values()]
-    .filter((d) => !hidden.has(d.kind))
-    .sort((a, b) => (a.placement === b.placement ? a.order - b.order : a.placement === "behind" ? -1 : 1));
+  const rank = (d: EffectDef) => d.listOrder ?? 1000 + (d.placement === "behind" ? 0 : 500) + d.order;
+  return [...registry.values()].filter((d) => !hidden.has(d.kind)).sort((a, b) => rank(a) - rank(b));
 }
 
 export function findEffect(kind: string): EffectDef | null {

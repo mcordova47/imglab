@@ -17,8 +17,8 @@ import type { Renderer } from "../render/Renderer";
 import { STRIPES, stripes } from "./compositeCases";
 
 /**
- * An inside-placement effect for tests only (no shipping effect is "inside" yet):
- * an inner shadow, red so it's easy to see, clipped to the layer.
+ * An inside-placement effect for tests only, from before any shipping effect was
+ * "inside" (kept so fx-inside stays put): a red inner shadow, clipped to the layer.
  */
 const INSIDE_TEST = defineEffect({
   kind: "test-inside",
@@ -114,6 +114,57 @@ export function effectCases(renderer: Renderer, fixture: ImageRef): { name: stri
     const { doc, id } = over(base());
     const inside = withEffect(doc, id, INSIDE_TEST.kind);
     cases.push({ name: "fx-inside", doc: withEffect(inside, id, "drop-shadow") });
+  }
+
+  // Outer glow (defaults, a bit larger) around dark text, so the Screen halo shows.
+  {
+    const style = {
+      text: "glow",
+      fontFamily: "Helvetica",
+      fontWeight: 700,
+      italic: false,
+      fontSize: 48,
+      tracking: 0,
+      lineHeight: 1.1,
+      align: "center" as const,
+      fill: { kind: "solid" as const, color: "#1a1030" },
+    };
+    const layer = textLayer(style, 0, 0);
+    layer.transform = transformAt(style, { x: 96, y: 152 }, 0);
+    const doc = addLayer(base(), layer);
+    cases.push({ name: "fx-outer-glow-text", doc: withEffect(doc, layer.id, "outer-glow", { size: 20 }, { opacity: 1 }) });
+  }
+
+  // Inner shadow on the stripes, stronger than the defaults so it's easy to see:
+  // along the top and left edges, and the transparent corner's, and only inside.
+  {
+    const { doc, id } = over(base());
+    cases.push({
+      name: "fx-inner-shadow",
+      doc: withEffect(doc, id, "inner-shadow", { distance: 8, size: 10 }, { opacity: 0.85 }),
+    });
+  }
+
+  // Inner glow on a rotated shape, from the edges and from the centre.
+  for (const source of ["edge", "center"]) {
+    const { doc, id } = over(base());
+    const turned = setTransform(doc, id, { x: 128, y: 96, scaleX: 1.3, scaleY: 1.3, rotation: -20 });
+    cases.push({
+      name: `fx-inner-glow-${source}`,
+      doc: withEffect(turned, id, "inner-glow", { size: 16, color: "#ffffff", source }, { opacity: 0.9 }),
+    });
+  }
+
+  // All four on one layer: drop shadow and outer glow behind, inner glow then
+  // inner shadow inside.
+  {
+    const { doc, id } = over(base());
+    const turned = setTransform(doc, id, { x: 110, y: 130, scaleX: 1.2, scaleY: 1.2, rotation: 10 });
+    let all = withEffect(turned, id, "drop-shadow", { distance: 12, size: 12 }, { opacity: 0.7 });
+    all = withEffect(all, id, "outer-glow", { size: 24, color: "#80ffff" }, { opacity: 1 });
+    all = withEffect(all, id, "inner-shadow", { distance: 6, size: 8 }, { opacity: 0.8 });
+    all = withEffect(all, id, "inner-glow", { size: 12, color: "#ffffff" });
+    cases.push({ name: "fx-all-four", doc: all });
   }
 
   return cases;
