@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import type { SourceFile } from "../app/sources";
 import { allLayers, type Document, type ImageRef } from "../doc/document";
 import { normalizeEffects } from "../doc/effects";
+import { normalizePaint, paintSources } from "../doc/paint";
 import { mimeForPath } from "./files";
 
 /**
@@ -16,8 +17,12 @@ import { mimeForPath } from "./files";
  *                        fonts ignore both, so this didn't change the version.
  *
  * The document is serialized generically (plain JSON), so new layer kinds round-trip
- * without changes here. Sources made in the app (e.g. rendered from another layer
- * kind) aren't saved; their layer regenerates them.
+ * without changes here: paint layers and masks are their paint ops, as JSON. Sources
+ * made in the app that a layer can regenerate (text rasters) aren't saved; pixels
+ * that can't be regenerated (a raster paint op's, such as a subject cutout) are
+ * saved like photos, so they must be in the source store (see `editor.addPixels`).
+ * As with text layers, adding paint layers and masks didn't change the version:
+ * older documents have neither and load as they are.
  *
  * When the format changes, bump PROJECT_VERSION and teach `migrate` the old version.
  */
@@ -36,10 +41,14 @@ export interface EmbeddedFont {
   faces: { style: string; weight: number; italic: boolean; file: string; bytes: Uint8Array }[];
 }
 
-/** The image sources the document's image layers use (each once). */
+/**
+ * The image sources the document uses (each once): image layers' and those of
+ * raster paint ops, in paint layers and masks (e.g. a subject cutout).
+ */
 export function referencedSources(doc: Document): ImageRef[] {
   const byId = new Map<string, ImageRef>();
   for (const l of allLayers(doc.root)) if (l.kind === "image") byId.set(l.source.id, l.source);
+  for (const ref of paintSources(doc.root)) byId.set(ref.id, ref);
   return [...byId.values()];
 }
 
@@ -163,7 +172,8 @@ export function migrate(json: unknown): Document {
   ) {
     throw new Error("The project's document is damaged.");
   }
-  // Layers saved before effects existed have no `effects` list.
+  // Layers saved before effects existed have no `effects` list. Paint and masks
+  // are checked too, so a damaged list can't reach the renderer.
   const loaded = doc as unknown as Document;
-  return { ...loaded, root: normalizeEffects(loaded.root) };
+  return { ...loaded, root: normalizePaint(normalizeEffects(loaded.root)) };
 }

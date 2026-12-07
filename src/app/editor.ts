@@ -6,6 +6,7 @@ import {
   newUid,
   placedImageLayer,
   ROOT_ID,
+  type ImageRef,
   type Layer,
 } from "../doc/document";
 import {
@@ -309,6 +310,25 @@ class Editor {
         this.status.set(`Couldn't place ${fileName(path)}: ${e}`);
       }
     }
+  }
+
+  /**
+   * Keep pixels made in the app (a subject cutout's mask, a rasterized layer) as
+   * a source: uploaded to the renderer, and encoded as PNG into the source store
+   * so a project saves them like a photo. Returns the ref for a raster paint op
+   * (src/doc/paint.ts) to draw.
+   */
+  async addPixels(image: ImageData, name: string): Promise<ImageRef> {
+    const renderer = this.renderer.get();
+    if (!renderer) throw new Error("The renderer isn't ready.");
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    canvas.getContext("2d")!.putImageData(image, 0, 0);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    const id = newUid("src");
+    const file = `${name.replace(/\.[^.]+$/, "")}.png`;
+    renderer.addSource(id, image);
+    sourceFiles.set(id, { name: file, bytes, mime: "image/png" });
+    return { id, name: file, width: image.width, height: image.height };
   }
 
   async placeDialog() {

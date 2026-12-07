@@ -5,7 +5,9 @@ import {
   type GroupLayer,
   type ImageLayer,
   type Layer,
+  type LayerMask,
   type OpInstance,
+  type PaintLayer,
   type PlacedLayer,
   type Transform,
 } from "../doc/layers";
@@ -16,6 +18,7 @@ import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spl
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
 import { blendModeIndex } from "./blendModes";
 import { DistanceFields } from "./distanceField";
+import { PaintRasterizer } from "./paint";
 import {
   COMPOSITE_SHADER,
   DISPLAY_SHADER,
@@ -104,6 +107,24 @@ interface Rendered {
   levels: number;
 }
 
+/** A layer mask ready for compositing (see COMPOSITE_SHADER): its drawn ops, if any. */
+interface MaskInput {
+  /** The ops drawn over the starting state; null when it has no ops yet. */
+  view: GPUTextureView | null;
+  /** The starting state: 1 reveals, 0 hides. */
+  base: number;
+  inverted: boolean;
+}
+
+/** A paint layer's adjustments, run over its painted pixels (only when it has some). */
+interface PaintAdjustCache {
+  paint: readonly unknown[];
+  ops: readonly OpInstance[];
+  epoch: number;
+  showOriginal: boolean;
+  result: WorkTexture;
+}
+
 interface LayerCache {
   ops: readonly OpInstance[];
   sourceId: string;
@@ -145,9 +166,10 @@ interface Bounds {
 
 /** A layer's effect shapes and inside-effects content, cached like layer results. */
 interface EffectsCache {
-  /** The layer result and placement the shapes were made from. */
+  /** The layer result, placement and mask the shapes were made from. */
   rendered: Rendered;
   transform: Transform | null;
+  mask: LayerMask | null;
   epoch: number;
   shapes: Map<string, WorkTexture>;
   /** The signed distance field "distance" shapes are cut from (see distanceField.ts). */
@@ -190,12 +212,23 @@ const CANVAS_SPACE = (canvas: { width: number; height: number }): Transform => (
   rotation: 0,
 });
 
-/** True if two versions of a layer differ only in their effects. */
-function sameExceptEffects(a: Layer, b: Layer): boolean {
-  if (a.effects === b.effects) return false; // then they differ elsewhere (or are the same node)
-  const keys = Object.keys(b) as (keyof Layer)[];
-  return keys.length === Object.keys(a).length && keys.every((k) => k === "effects" || a[k] === b[k]);
+/**
+ * True if two versions of a layer differ only in what its parent applies when
+ * compositing it: its effects and its mask.
+ */
+function sameExceptOutside(a: Layer, b: Layer): boolean {
+  if (a === b) return false;
+  const outside = (k: string) => k === "effects" || k === "mask";
+  const ka = Object.keys(a) as (keyof Layer)[];
+  const kb = Object.keys(b) as (keyof Layer)[];
+  return kb.every((k) => outside(k) || a[k] === b[k]) && ka.every((k) => outside(k) || k in b);
 }
+
+/** Layer kinds drawn in canvas space (no transform). */
+const inCanvasSpace = (layer: Layer) => layer.kind === "group" || layer.kind === "paint";
+
+/** The mask that applies when compositing `layer`, or null (none, or switched off). */
+const activeMask = (layer: Layer): LayerMask | null => (layer.mask?.enabled ? layer.mask : null);
 
 /** Effects with equal shape specs share one shape texture. */
 const shapeKey = (spec: ShapeSpec) =>
@@ -291,6 +324,7 @@ export class Renderer {
   private layerCache = new Map<string, LayerCache>();
   private groupCache = new Map<string, GroupCache>();
   private effectsCache = new Map<string, EffectsCache>();
+  private paintAdjustCache = new Map<string, PaintAdjustCache>();
   private view: View = { zoom: 1, cx: 0, cy: 0 };
   private output: OutputTransform = identityOutput(1, 1);
   private showOriginal = false;
@@ -313,11 +347,26 @@ export class Renderer {
   lastComposites = 0;
   /** Passes spent on layer effects by the latest evaluation: shapes, blurs and fills (for tests). */
   lastEffectPasses = 0;
+  /** Passes spent drawing paint ops (paint layers and masks) by the latest evaluation (for tests). */
+  get lastPaintPasses(): number {
+    return this.paint.passes;
+  }
+  /** Paint targets redrawn from scratch by the latest evaluation (for tests). */
+  get lastPaintRebuilds(): number {
+    return this.paint.rebuilds;
+  }
+  /** Canvas-size textures held for paint layers and masks (for tests). */
+  get paintTextures(): number {
+    return this.paint.textureCount + this.paintAdjustCache.size;
+  }
   private readonly importPipeline: GPUComputePipeline;
   private readonly outputPipeline: GPUComputePipeline;
   private readonly compositePipeline: GPUComputePipeline;
   private readonly effectPipeline: GPUComputePipeline;
   private readonly distance: DistanceFields;
+  private readonly paint: PaintRasterizer;
+  /** Bound in place of a mask's texture when the layer has none. */
+  private readonly noMask: GPUTextureView;
   private readonly mipPipeline: GPURenderPipeline;
   private readonly srgbMipPipeline: GPURenderPipeline;
   private readonly displayPipeline: GPURenderPipeline;
@@ -389,6 +438,31 @@ export class Renderer {
     this.compositePipeline = compute("composite", COMPOSITE_SHADER, "auto");
     this.effectPipeline = compute("effect", EFFECT_SHADER, "auto");
     this.distance = new DistanceFields(device, (label, code) => compute(label, code, "auto"));
+    this.paint = new PaintRasterizer(
+      device,
+      {
+        canvas: () => this.scene.canvas!,
+        scratch: () => this.scratchPair(this.scene.canvas!.width, this.scene.canvas!.height),
+        viewOf: (t) => this.viewOf(t),
+        createTarget: (label) => {
+          const { width, height } = this.scene.canvas!;
+          const t = this.createWorkTexture(width, height, label, false);
+          return { texture: t.texture, view: t.level0 };
+        },
+        composite: (encoder, sourceId, t, opacity, below, dst) => {
+          const s = this.sources.get(sourceId);
+          if (!s) return false;
+          const rendered = { view: s.srgb, width: s.width, height: s.height, levels: s.texture.mipLevelCount };
+          this.compositePass(encoder, t, opacity, "normal", rendered, below, dst);
+          return true;
+        },
+        pending: (buffer) => this.pendingBuffers.push(buffer),
+      },
+      (label, code) => this.shaderModule(label, code),
+    );
+    this.noMask = device
+      .createTexture({ label: "no mask", size: [1, 1], format: WORK_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView();
 
     const render = (label: string, code: string, targetFormat: GPUTextureFormat) => {
       const module = this.shaderModule(label, code);
@@ -678,6 +752,12 @@ export class Renderer {
       this.groupCache.delete(id);
     }
     for (const id of this.effectsCache.keys()) if (!keep.has(id)) this.dropEffects(id);
+    for (const [id, c] of this.paintAdjustCache) {
+      if (keep.has(id)) continue;
+      c.result.texture.destroy();
+      this.paintAdjustCache.delete(id);
+    }
+    this.paint.dropExcept(keep);
   }
 
   private dropEffects(layerId: string) {
@@ -897,7 +977,61 @@ export class Renderer {
 
   /** A child as a parent sees it, or null if it draws nothing. */
   private renderLayer(encoder: GPUCommandEncoder, layer: Layer, isRoot = false): Rendered | null {
-    return layer.kind === "group" ? this.renderGroup(encoder, layer, isRoot) : this.renderImage(encoder, layer);
+    if (layer.kind === "group") return this.renderGroup(encoder, layer, isRoot);
+    if (layer.kind === "paint") return this.renderPaint(encoder, layer);
+    return this.renderImage(encoder, layer);
+  }
+
+  /**
+   * A paint layer: its ops drawn into a canvas-size texture (see paint.ts, which
+   * redraws only what changed), then its adjustments, if any. Null while empty.
+   */
+  private renderPaint(encoder: GPUCommandEncoder, layer: PaintLayer): Rendered | null {
+    const view = this.paint.render(encoder, `paint:${layer.id}`, layer.paint, this.epoch);
+    const ops = view ? this.activeOps(layer.ops) : [];
+    const cached = this.paintAdjustCache.get(layer.id);
+    if (!view || !ops.length) {
+      cached?.result.texture.destroy();
+      this.paintAdjustCache.delete(layer.id);
+    }
+    if (!view) return null;
+    const { width, height } = this.scene.canvas!;
+    if (!ops.length) return { view, width, height, levels: 1 };
+    if (
+      cached &&
+      cached.paint === layer.paint &&
+      cached.ops === layer.ops &&
+      cached.epoch === this.epoch &&
+      cached.showOriginal === this.showOriginal
+    ) {
+      return { view: cached.result.level0, width, height, levels: 1 };
+    }
+    const result = cached?.result ?? this.createWorkTexture(width, height, `paint adjusted ${layer.id}`, false);
+    this.encodeOps(encoder, ops, view, result, width, height);
+    this.paintAdjustCache.set(layer.id, {
+      paint: layer.paint,
+      ops: layer.ops,
+      epoch: this.epoch,
+      showOriginal: this.showOriginal,
+      result,
+    });
+    return { view: result.level0, width, height, levels: 1 };
+  }
+
+  /**
+   * A layer's mask, drawn (cached like paint layers, under "mask:<id>"), or null
+   * if it has none or it's switched off. A mask with no ops costs no texture.
+   */
+  private renderMask(encoder: GPUCommandEncoder, layer: Layer): MaskInput | null {
+    const key = `mask:${layer.id}`;
+    if (!layer.mask || layer.id === this.scene.root.id) {
+      this.paint.drop(key);
+      return null;
+    }
+    const mask = activeMask(layer);
+    if (!mask) return null; // kept, so switching it back on is instant
+    const view = this.paint.render(encoder, key, mask.ops, this.epoch);
+    return { view, base: mask.base === "hide" ? 0 : 1, inverted: !!mask.inverted };
   }
 
   /** A child image layer that exactly fills the canvas, 1:1, fully opaque in effect. */
@@ -906,7 +1040,7 @@ export class Renderer {
     if (visible.length !== 1 || this.activeOps(group.ops).length) return null;
     const only = visible[0];
     if (only.kind !== "image" || only.opacity !== 1 || only.blend !== "normal") return null;
-    if (this.activeEffects(only).length) return null;
+    if (this.activeEffects(only).length || activeMask(only)) return null;
     const { width, height } = only.source;
     const t = only.transform;
     const fills = width === canvas.width && height === canvas.height && t.x === width / 2 && t.y === height / 2;
@@ -920,13 +1054,13 @@ export class Renderer {
     if (cached && cached.node === group && cached.epoch === this.epoch && cached.showOriginal === this.showOriginal) {
       return cached.rendered;
     }
-    // A group's own effects don't change its result (its parent draws them), so
-    // dragging a group's shadow doesn't recomposite the group or blur again.
+    // A group's own effects and mask don't change its result (its parent applies
+    // them), so dragging a group's shadow or painting its mask doesn't recomposite it.
     if (
       cached &&
       cached.epoch === this.epoch &&
       cached.showOriginal === this.showOriginal &&
-      sameExceptEffects(cached.node, group)
+      sameExceptOutside(cached.node, group)
     ) {
       cached.node = group;
       return cached.rendered;
@@ -950,12 +1084,13 @@ export class Renderer {
     }
 
     // Render children first (recursively) so the scratch textures are free for compositing.
-    // Their effects too: shapes and blurs also use the scratch textures.
+    // Their masks and effects too: paint, shapes and blurs also use the scratch textures.
     const children = group.children
       .filter((c) => c.visible && c.opacity > 0)
       .map((c) => ({ layer: c, rendered: this.renderLayer(encoder, c) }))
       .filter((c): c is { layer: Layer; rendered: Rendered } => !!c.rendered)
-      .map((c) => ({ ...c, effects: this.renderEffects(encoder, c.layer, c.rendered) }));
+      .map((c) => ({ ...c, mask: this.renderMask(encoder, c.layer) }))
+      .map((c) => ({ ...c, effects: this.renderEffects(encoder, c.layer, c.rendered, c.mask) }));
 
     const { width, height } = canvas;
     let result = cached?.result ?? null;
@@ -976,7 +1111,7 @@ export class Renderer {
       below = below === a ? b : a;
       return [this.viewOf(src), this.viewOf(below)] as const;
     };
-    children.forEach(({ layer, rendered, effects }) => {
+    children.forEach(({ layer, rendered, mask, effects }) => {
       // Behind effects (drop shadow, outer glow) go in first, each with its own blend mode.
       for (const { active, shape } of effects?.behind ?? []) {
         const [src, dst] = next();
@@ -984,11 +1119,11 @@ export class Renderer {
       }
       const [src, dst] = next();
       if (effects?.content) {
-        // Already in canvas space, with the inside effects applied.
+        // Already in canvas space and masked, with the inside effects applied.
         this.compositePass(encoder, CANVAS_SPACE(canvas), layer.opacity, layer.blend, effects.content, src, dst);
         this.lastComposites++;
       } else {
-        this.encodeComposite(encoder, layer, rendered, src, dst);
+        this.encodeComposite(encoder, layer, rendered, src, dst, mask);
       }
       // Above effects (an outline over the layer's pixels), each with its own blend mode.
       for (const { active, shape } of effects?.above ?? []) {
@@ -1016,18 +1151,19 @@ export class Renderer {
     rendered: Rendered,
     below: GPUTextureView,
     dst: GPUTextureView,
+    mask: MaskInput | null,
   ) {
-    this.compositePass(encoder, this.placement(layer, rendered), layer.opacity, layer.blend, rendered, below, dst);
+    this.compositePass(encoder, this.placement(layer, rendered), layer.opacity, layer.blend, rendered, below, dst, mask);
     this.lastComposites++;
   }
 
-  /** Where a layer's pixels go on the canvas: groups are already in canvas space. */
+  /** Where a layer's pixels go on the canvas: groups and paint are already in canvas space. */
   private placement(layer: Layer, rendered: Rendered): Transform {
-    if (layer.kind === "group") return CANVAS_SPACE(this.scene.canvas!);
+    if (layer.kind === "group" || layer.kind === "paint") return CANVAS_SPACE(this.scene.canvas!);
     return layer.kind === "text" ? onPixelGrid(layer.transform, rendered.width, rendered.height) : layer.transform;
   }
 
-  /** Composite `rendered`, placed by `t`, over `below` into `dst`. */
+  /** Composite `rendered`, placed by `t` and masked by `mask` (canvas space), over `below` into `dst`. */
   private compositePass(
     encoder: GPUCommandEncoder,
     t: Transform,
@@ -1036,6 +1172,7 @@ export class Renderer {
     rendered: Rendered,
     below: GPUTextureView,
     dst: GPUTextureView,
+    mask: MaskInput | null = null,
   ) {
     const canvas = this.scene.canvas!;
     const m = canvasToLayer(t, rendered.width, rendered.height);
@@ -1058,9 +1195,9 @@ export class Renderer {
         lod,
         exact ? 1 : 0,
         edge,
-        0,
-        0,
-        0,
+        mask ? (mask.view ? 2 : 1) : 0,
+        mask?.base ?? 1,
+        mask?.inverted ? 1 : 0,
       ]),
     );
     const pass = encoder.beginComputePass();
@@ -1075,6 +1212,7 @@ export class Renderer {
           { binding: 2, resource: this.linearSampler },
           { binding: 3, resource: dst },
           { binding: 4, resource: { buffer } },
+          { binding: 5, resource: mask?.view ?? this.noMask },
         ],
       }),
     );
@@ -1105,16 +1243,26 @@ export class Renderer {
    * the layer's pixels with those applied. Null when it has none, so layers
    * without effects cost nothing extra.
    */
-  private renderEffects(encoder: GPUCommandEncoder, layer: Layer, rendered: Rendered): EffectsResult | null {
+  private renderEffects(
+    encoder: GPUCommandEncoder,
+    layer: Layer,
+    rendered: Rendered,
+    mask: MaskInput | null,
+  ): EffectsResult | null {
     const active = this.activeEffects(layer);
     if (!active.length) {
       this.dropEffects(layer.id);
       return null;
     }
-    const transform = layer.kind === "group" ? null : layer.transform;
+    const transform = "transform" in layer ? layer.transform : null;
+    const maskKey = mask ? activeMask(layer) : null;
     const prev = this.effectsCache.get(layer.id);
     const sameShape =
-      !!prev && prev.rendered === rendered && prev.transform === transform && prev.epoch === this.epoch;
+      !!prev &&
+      prev.rendered === rendered &&
+      prev.transform === transform &&
+      prev.mask === maskKey &&
+      prev.epoch === this.epoch;
     if (prev && sameShape && prev.effects === layer.effects) return prev.result;
 
     const before = this.lastOpPasses;
@@ -1126,6 +1274,7 @@ export class Renderer {
     const cache: EffectsCache = {
       rendered,
       transform,
+      mask: maskKey,
       epoch: this.epoch,
       shapes: prev && sameShape ? prev.shapes : new Map(),
       field: prev && sameShape ? prev.field : null,
@@ -1149,7 +1298,7 @@ export class Renderer {
     keys.forEach((key, slot) => {
       if (cache.shapes.has(key)) return;
       const target = this.createWorkTexture(width, height, `effect shape ${layer.id} ${key}`, false);
-      this.encodeShape(encoder, layer, rendered, active.find((e) => e.shapeKey === key)!.fill.shape, target, slot);
+      this.encodeShape(encoder, layer, rendered, mask, active.find((e) => e.shapeKey === key)!.fill.shape, target, slot);
       cache.shapes.set(key, target);
     });
     const shapeOf = (e: ActiveEffect) => cache.shapes.get(e.shapeKey)!.level0;
@@ -1160,9 +1309,10 @@ export class Renderer {
     let content: Rendered | null = null;
     if (inside.length) {
       const [a, b] = this.scratchPair(width, height);
-      // A placed layer lands in scratch A; a group reads from its own result.
-      let cur: GPUTexture | null = layer.kind === "group" ? null : a;
-      let curView = this.placeLayer(encoder, layer, rendered);
+      // A placed (or masked) layer lands in scratch A; otherwise it's read from its own result.
+      const placed = this.placeLayer(encoder, layer, rendered, mask);
+      let cur: GPUTexture | null = placed.inScratch ? a : null;
+      let curView = placed.view;
       for (const e of inside) {
         const out = cur === a ? b : a;
         this.encodeEffect(encoder, e, 1, true, curView, shapeOf(e), this.viewOf(out), bounds);
@@ -1198,6 +1348,11 @@ export class Renderer {
         for (const c of l.children) if (c.visible && c.opacity > 0) visit(c);
         return;
       }
+      if (l.kind === "paint") {
+        const { width, height } = this.scene.canvas!;
+        Object.assign(out, { x0: Math.min(out.x0, 0), y0: Math.min(out.y0, 0), x1: Math.max(out.x1, width), y1: Math.max(out.y1, height) });
+        return;
+      }
       const source = this.sources.get(pixelSourceId(l));
       if (!source) return;
       const { width: w, height: h } = source;
@@ -1223,21 +1378,27 @@ export class Renderer {
   }
 
   /**
-   * The layer's pixels on a canvas-size texture, through its placement, at full
-   * opacity: its shape in canvas space. A group's result already is one. Uses the
-   * canvas-size scratch textures (the result is in the first).
+   * The layer's pixels on a canvas-size texture, through its placement and mask,
+   * at full opacity: its shape in canvas space. An unmasked group's or paint
+   * layer's result already is one. Otherwise uses the canvas-size scratch
+   * textures (the result is in the first).
    */
-  private placeLayer(encoder: GPUCommandEncoder, layer: Layer, rendered: Rendered): GPUTextureView {
-    if (layer.kind === "group") return rendered.view;
+  private placeLayer(
+    encoder: GPUCommandEncoder,
+    layer: Layer,
+    rendered: Rendered,
+    mask: MaskInput | null,
+  ): { view: GPUTextureView; inScratch: boolean } {
+    if (inCanvasSpace(layer) && !mask) return { view: rendered.view, inScratch: false };
     const { width, height } = this.scene.canvas!;
     const [a, b] = this.scratchPair(width, height);
     const clear = encoder.beginRenderPass({
       colorAttachments: [{ view: this.viewOf(b), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
     });
     clear.end();
-    this.compositePass(encoder, this.placement(layer, rendered), 1, "normal", rendered, this.viewOf(b), this.viewOf(a));
+    this.compositePass(encoder, this.placement(layer, rendered), 1, "normal", rendered, this.viewOf(b), this.viewOf(a), mask);
     this.lastOpPasses++; // moved to lastEffectPasses by renderEffects
-    return this.viewOf(a);
+    return { view: this.viewOf(a), inScratch: true };
   }
 
   /**
@@ -1251,6 +1412,7 @@ export class Renderer {
     encoder: GPUCommandEncoder,
     layer: Layer,
     rendered: Rendered,
+    mask: MaskInput | null,
     spec: ShapeSpec,
     target: WorkTexture,
     slot: number,
@@ -1258,7 +1420,7 @@ export class Renderer {
     const { width, height } = this.scene.canvas!;
     switch (spec.kind) {
       case "blur": {
-        const placed = this.placeLayer(encoder, layer, rendered);
+        const placed = this.placeLayer(encoder, layer, rendered, mask).view;
         // Each shape in one submission needs its own param buffer, which is keyed by op uid.
         const blur: OpInstance = {
           uid: `fx:${layer.id}:${slot}`,
@@ -1272,7 +1434,7 @@ export class Renderer {
       case "distance": {
         const cache = this.effectsCache.get(layer.id)!;
         if (!cache.field) {
-          const placed = this.placeLayer(encoder, layer, rendered);
+          const placed = this.placeLayer(encoder, layer, rendered, mask).view;
           const { field, passes } = this.distance.encodeField(encoder, placed, width, height);
           cache.field = field;
           this.lastOpPasses += passes; // moved to lastEffectPasses by renderEffects
@@ -1337,6 +1499,7 @@ export class Renderer {
     this.lastOpPasses = 0;
     this.lastComposites = 0;
     this.lastEffectPasses = 0;
+    this.paint.resetCounters();
     // Uniform buffers from the previous evaluation are no longer in use once it's submitted.
     const done = this.pendingBuffers;
     this.pendingBuffers = [];

@@ -3,6 +3,7 @@ import { compositeCases } from "./compositeCases";
 import { effectCases } from "./effectCases";
 import { outlineCases } from "./outlineCases";
 import { overlayCases } from "./overlayCases";
+import { OVERLAP_ROW, paintCases } from "./paintCases";
 import { textCases } from "./textCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
@@ -101,6 +102,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...effectCases(renderer, { id: "test", name: "fixture", width, height }),
     ...outlineCases(renderer, { id: "test", name: "fixture", width, height }),
     ...overlayCases(renderer, { id: "test", name: "fixture", width, height }),
+    ...paintCases(renderer, { id: "test", name: "fixture", width, height }),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
@@ -112,6 +114,28 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
       log(`golden: FAIL ${c.name}: ${renderer.lastEffectPasses} effect passes`);
     } else if (hasEffects) {
       log(`golden: ${c.name}: ${renderer.lastEffectPasses} effect passes, ${renderer.lastComposites} composites`);
+    }
+    // Nor do layers without paint or masks: no paint passes, no paint textures.
+    const hasPaint = /paint|mask/.test(c.name);
+    if (hasPaint !== renderer.lastPaintPasses > 0 || (!hasPaint && renderer.paintTextures > 0)) {
+      failed++;
+      log(`golden: FAIL ${c.name}: ${renderer.lastPaintPasses} paint passes, ${renderer.paintTextures} paint textures`);
+    } else if (hasPaint) {
+      log(`golden: ${c.name}: ${renderer.lastPaintPasses} paint passes, ${renderer.paintTextures} paint textures`);
+    }
+    // Overlapping stamps within one 50% stroke stay at 50%: black over the 128 grey band is 64.
+    if (c.name === "paint-overlap-50") {
+      let worst = 0;
+      for (let x = 60; x <= 190; x++) {
+        const i = (OVERLAP_ROW * image.width + x) * 4;
+        for (let ch = 0; ch < 3; ch++) worst = Math.max(worst, Math.abs(image.data[i + ch] - 64));
+      }
+      if (worst > 1) {
+        failed++;
+        log(`golden: FAIL ${c.name}: overlapping stamps built up (off by up to ${worst}/255 from 64)`);
+      } else {
+        log(`golden: ${c.name}: overlapping stamps stay at 50% (within ${worst}/255 of 64)`);
+      }
     }
     // Blend modes are also checked against an independent CPU implementation.
     if (c.blend && c.gradient) {

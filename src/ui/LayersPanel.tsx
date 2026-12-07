@@ -9,7 +9,10 @@ import {
   setLayerProps,
   type GroupLayer,
   type Layer,
+  type LayerMask,
 } from "../doc/document";
+import { addMask, deleteMask, setMaskEnabled } from "../doc/paint";
+import { addPaintLayer } from "../commands/paint.command";
 import { docStore, useDocument } from "../doc/store";
 import { BLEND_GROUPS, BLEND_MODES } from "../render/blendModes";
 
@@ -139,6 +142,9 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
     <section className={`layers ${disabled ? "disabled" : ""}`}>
       <div className="sidebar-header">
         <h2>Layers</h2>
+        <button className="link" title="New paint layer (⌘⇧N)" onClick={addPaintLayer}>
+          + Paint layer
+        </button>
       </div>
       <div className="layer-list" role="tree">
         {rows.map(({ layer, depth }) => {
@@ -176,8 +182,11 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
                   <Chevron open={!collapsed.has(layer.id)} />
                 </button>
               ) : (
-                <span className={`layer-twisty ${layer.kind === "text" ? "layer-kind-text" : ""}`}>
-                  {layer.kind === "text" ? "T" : null}
+                <span
+                  className={`layer-twisty ${layer.kind === "text" ? "layer-kind-text" : layer.kind === "paint" ? "layer-kind-paint" : ""}`}
+                  title={layer.kind === "paint" ? "Paint layer" : undefined}
+                >
+                  {layer.kind === "text" ? "T" : layer.kind === "paint" ? <Brush /> : null}
                 </span>
               )}
               {renaming === layer.id ? (
@@ -204,6 +213,7 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
               {!isRoot && layer.blend !== "normal" && (
                 <span className="meta">{BLEND_MODES.find((m) => m.id === layer.blend)?.name}</span>
               )}
+              {layer.mask && <MaskBadge mask={layer.mask} />}
               {/* Right: show/hide. */}
               {!isRoot && (
                 <button
@@ -236,6 +246,31 @@ function Chevron({ open }: { open: boolean }) {
         strokeLinejoin="round"
       />
     </svg>
+  );
+}
+
+function Brush() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
+      <path d="M13.5 2.5l-6 6.5 1.5 1.5 6-6.5z" fill="currentColor" />
+      <path d="M6.5 10c-1.6 0-2.6 1-2.6 2.3 0 .8-.6 1.4-1.4 1.7 2.8.6 5.2-.3 5.5-2.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * A layer's mask, at a glance: white where everything starts shown, black where
+ * it starts hidden, struck through while switched off.
+ */
+function MaskBadge({ mask }: { mask: LayerMask }) {
+  const shows = (mask.base === "reveal") !== !!mask.inverted;
+  const state = mask.enabled ? "on" : "off";
+  return (
+    <span
+      className={`layer-mask ${shows ? "reveal" : "hide"} ${state}`}
+      title={`Mask${mask.enabled ? "" : " (off)"}`}
+      aria-label={`Mask ${state}`}
+    />
   );
 }
 
@@ -303,6 +338,28 @@ function LayerProps({ layer }: { layer: Layer }) {
           })}
         </select>
       </label>
+      <div className="layer-mask-props">
+        <span className="param-label">Mask</span>
+        {layer.mask ? (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={layer.mask.enabled}
+                onChange={(e) => docStore.update((d) => setMaskEnabled(d, layer.id, e.target.checked))}
+              />
+              On
+            </label>
+            <button className="link" onClick={() => docStore.update((d) => deleteMask(d, layer.id))}>
+              Delete mask
+            </button>
+          </>
+        ) : (
+          <button className="link" onClick={() => docStore.update((d) => addMask(d, layer.id))}>
+            Add mask
+          </button>
+        )}
+      </div>
     </div>
   );
 }
