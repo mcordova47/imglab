@@ -177,6 +177,27 @@ function ParamControl({ param, effect, set }: { param: EffectParamDef; effect: E
           onChange={(v) => set({}, { [param.key]: v }, group)}
         />
       );
+    case "choice": {
+      const value = paramValue(effect.params, param);
+      return (
+        <div className="text-row fx-choice">
+          <span className="param-label">{param.label}</span>
+          <div className="segmented" role="radiogroup">
+            {param.options.map((o) => (
+              <button
+                key={o.value}
+                role="radio"
+                aria-checked={o.value === value}
+                className={o.value === value ? "on" : ""}
+                onClick={() => set({}, { [param.key]: o.value })}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
     case "number":
       return (
         <FxSlider

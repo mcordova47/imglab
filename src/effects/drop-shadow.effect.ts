@@ -12,6 +12,7 @@ export default defineEffect({
   name: "Drop shadow",
   placement: "behind",
   order: 0,
+  listOrder: 10,
   opacity: 0.5,
   blend: "multiply",
   params: [color, angle, distance, size, spread],

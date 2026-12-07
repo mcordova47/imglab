@@ -1160,3 +1160,11 @@ button.fx-disclosure {
   stroke-width: 1.6;
   stroke-linecap: round;
 }
+
+.fx-choice {
+  justify-content: space-between;
+}
+
+.fx-choice .segmented button {
+  line-height: 20px;
+}

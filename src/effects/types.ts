@@ -62,7 +62,16 @@ export interface EffectColorParam {
   default: string;
 }
 
-export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam;
+/** One of a few named options (stored as the option's `value`), shown as a segmented control. */
+export interface EffectChoiceParam {
+  kind: "choice";
+  key: string;
+  label: string;
+  options: readonly { value: string; label: string }[];
+  default: string;
+}
+
+export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam | EffectChoiceParam;
 
 /** How the shape is made from the layer. Only "blur" exists so far; an outline adds e.g. "distance". */
 export interface ShapeSpec {
@@ -88,8 +97,19 @@ export interface EffectDef {
   kind: string;
   name: string;
   placement: Placement;
-  /** Stacking within a placement, low first (drawn first): as in Photoshop, the order is fixed. */
+  /**
+   * Stacking within a placement, low first (drawn first): as in Photoshop, the
+   * order is fixed. Photoshop's, bottom to top: behind, drop shadow (0) then outer
+   * glow (10); inside, the colour/gradient/pattern overlays (below 20), inner glow
+   * (20), inner shadow (30), then anything above those (40 and up).
+   */
   order: number;
+  /**
+   * Position in the Effects section's list, low first, as in Affinity: drop shadow
+   * 10, inner shadow 20, outer glow 30, inner glow 40. Kinds without one follow,
+   * behind first, then by `order`.
+   */
+  listOrder?: number;
   /** Starting opacity (0..1) and blend mode of a new effect of this kind. */
   opacity: number;
   blend: BlendMode;
