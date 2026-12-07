@@ -1,6 +1,7 @@
 import { checkBlend } from "./blendCheck";
 import { compositeCases } from "./compositeCases";
 import { effectCases } from "./effectCases";
+import { outlineCases } from "./outlineCases";
 import { textCases } from "./textCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
@@ -97,6 +98,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...compositeCases(renderer, { id: "test", name: "fixture", width, height }),
     ...textCases({ id: "test", name: "fixture", width, height }),
     ...effectCases(renderer, { id: "test", name: "fixture", width, height }),
+    ...outlineCases(renderer, { id: "test", name: "fixture", width, height }),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
