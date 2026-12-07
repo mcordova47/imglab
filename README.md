@@ -1,6 +1,6 @@
 # imglab
 
-A Mac image editor for making album artwork. See [PLAN.md](PLAN.md) for the roadmap.
+A Mac image editor for making album artwork. New to it? Start with **[How imglab works](docs/guide.md)**. The roadmap is in [PLAN.md](PLAN.md).
 
 ## Download and install
 
