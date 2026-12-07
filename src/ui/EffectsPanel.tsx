@@ -3,7 +3,7 @@ import { setEffectKindEnabled, updateEffect, type EffectProps } from "../doc/eff
 import type { Effect, Layer } from "../doc/layers";
 import { docStore } from "../doc/store";
 import { effectDefs } from "../effects/registry";
-import { paramValue, type EffectDef, type EffectParamDef, type EffectParamValue } from "../effects/types";
+import { paramValue, type EffectDef, type EffectParamDef, type EffectParamValue, type GradientStops } from "../effects/types";
 import { BLEND_GROUPS, BLEND_MODES } from "../render/blendModes";
 
 /**
@@ -121,7 +121,7 @@ function AngleDial({ label, value, onChange }: { label: string; value: number; o
 }
 
 /** A colour swatch: the native picker (the macOS colour panel), one undo step per visit. */
-function FxSwatch({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function FxSwatch({ value, onChange, title = "Colour" }: { value: string; onChange: (v: string) => void; title?: string }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // "change" fires when the panel commits; "input" (React's onChange) on every move.
@@ -134,12 +134,64 @@ function FxSwatch({ value, onChange }: { value: string; onChange: (v: string) =>
       ref={ref}
       className="text-swatch"
       type="color"
-      title="Colour"
+      title={title}
       value={value}
       onClick={docStore.endGroup}
       onChange={(e) => onChange(e.target.value)}
       onBlur={docStore.endGroup}
     />
+  );
+}
+
+/** "#rrggbb" and 0..1 → a CSS colour. */
+const cssColor = (hex: string, opacity: number) => {
+  const n = parseInt(hex.slice(1), 16) || 0;
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${opacity})`;
+};
+
+/** A stop's opacity in %, a small number field. */
+function StopOpacity({ title, value, onChange }: { title: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <span className="fx-number">
+      <input
+        type="number"
+        title={title}
+        min={0}
+        max={100}
+        step={1}
+        value={Math.round(value * 100)}
+        onChange={(e) => {
+          const v = e.target.valueAsNumber;
+          if (Number.isFinite(v)) onChange(Math.min(100, Math.max(0, v)) / 100);
+        }}
+        onFocus={docStore.endGroup}
+        onBlur={docStore.endGroup}
+      />
+      <span className="fx-unit">%</span>
+    </span>
+  );
+}
+
+/** Two stops, as the text panel shows a gradient fill: start swatch, preview, end swatch; each stop's opacity below. */
+function GradientControl({ value, onChange }: { value: GradientStops; onChange: (v: GradientStops, part: string) => void }) {
+  const from = cssColor(value.from, value.fromOpacity);
+  const to = cssColor(value.to, value.toOpacity);
+  return (
+    <div className="fx-gradient">
+      <div className="text-row">
+        <FxSwatch title="Start colour" value={value.from} onChange={(v) => onChange({ ...value, from: v }, "from")} />
+        <span
+          className="gradient-preview"
+          style={{ background: `linear-gradient(90deg, ${from}, ${to}), repeating-conic-gradient(#9e9e9e 0 25%, #c7c7c7 0 50%) 0 0 / 8px 8px` }}
+        />
+        <FxSwatch title="End colour" value={value.to} onChange={(v) => onChange({ ...value, to: v }, "to")} />
+      </div>
+      <div className="fx-gradient-opacity">
+        <StopOpacity title="Start opacity" value={value.fromOpacity} onChange={(v) => onChange({ ...value, fromOpacity: v }, "fromOpacity")} />
+        <span className="param-label">Opacity</span>
+        <StopOpacity title="End opacity" value={value.toOpacity} onChange={(v) => onChange({ ...value, toOpacity: v }, "toOpacity")} />
+      </div>
+    </div>
   );
 }
 
@@ -169,6 +221,13 @@ function ParamControl({ param, effect, set }: { param: EffectParamDef; effect: E
   switch (param.kind) {
     case "color":
       return null; // shown in the colour row
+    case "gradient":
+      return (
+        <GradientControl
+          value={paramValue(effect.params, param)}
+          onChange={(v, part) => set({}, { [param.key]: v }, `${group}:${part}`)}
+        />
+      );
     case "angle":
       return (
         <AngleDial

@@ -13,7 +13,8 @@
  *   3. optionally inverted (`invert`: for inner shadows and glows)
  *   4. spread (`spread`, 0..1): pushes the soft edge out, up to a hard edge at 1
  *   5. moved by `offset` (canvas px)
- *   6. filled with `color`, at the effect's opacity, with the effect's blend mode
+ *   6. filled with `color` (or a `gradient` across the layer's bounds), at the
+ *      effect's opacity, with the effect's blend mode
  *
  * Where it goes depends on `placement`:
  *   - "behind": composited into the parent group before the layer (drop shadow,
@@ -41,8 +42,16 @@ import type { BlendMode } from "../doc/layers";
 
 export type Placement = "behind" | "inside" | "above";
 
-/** Param values: numbers, or colours as sRGB hex strings like "#000000". */
-export type EffectParamValue = number | string;
+/** The two ends of a gradient: sRGB hex colours and their opacities (0..1). */
+export interface GradientStops {
+  from: string;
+  fromOpacity: number;
+  to: string;
+  toOpacity: number;
+}
+
+/** Param values: numbers, strings (colours as sRGB hex like "#000000", choices), or gradient stops. */
+export type EffectParamValue = number | string | GradientStops;
 export type EffectParams = Readonly<Record<string, EffectParamValue>>;
 
 /** A slider with a number field. `unit` is shown after the value ("px", "%", "°"). */
@@ -81,7 +90,15 @@ export interface EffectChoiceParam {
   default: string;
 }
 
-export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam | EffectChoiceParam;
+/** Two colours with their opacities, shown as two swatches around a preview bar. */
+export interface EffectGradientParam {
+  kind: "gradient";
+  key: string;
+  label: string;
+  default: GradientStops;
+}
+
+export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam | EffectChoiceParam | EffectGradientParam;
 
 /** How the shape is made from the layer (see the top of this file). */
 export type ShapeSpec =
@@ -110,6 +127,27 @@ export interface AlphaFill {
   offset: { x: number; y: number };
   /** sRGB hex. */
   color: string;
+  /** Fill with this instead of `color` (overlays). */
+  gradient?: GradientFill;
+}
+
+/**
+ * A two-stop gradient laid across the layer's bounds in canvas space (as
+ * Photoshop's "Align with layer"): an image layer's placed rectangle, a text
+ * layer's raster, a group's children together. Interpolated in sRGB, like the text
+ * fill.
+ */
+export interface GradientFill {
+  stops: GradientStops;
+  /**
+   * "linear": `from` to `to` along `angle` (degrees, 0 = left to right,
+   * counter-clockwise as in Photoshop, so 90 runs bottom to top), spanning the
+   * bounds. "radial": `from` at the bounds' centre to `to` at their corners.
+   */
+  style: "linear" | "radial";
+  angle: number;
+  /** 1 = spans the bounds exactly. */
+  scale: number;
 }
 
 export interface EffectDef {
@@ -154,7 +192,7 @@ export function placementOf(def: EffectDef, params: EffectParams): Placement {
 /** A param's value on an effect, falling back to its default. */
 export function paramValue<T extends EffectParamValue>(params: EffectParams, def: { key: string; default: T }): T {
   const v = params[def.key];
-  return (typeof v === typeof def.default ? v : def.default) as T;
+  return (typeof v === typeof def.default && v !== null ? v : def.default) as T;
 }
 
 /**

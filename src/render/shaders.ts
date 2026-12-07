@@ -212,6 +212,15 @@ struct E {
   invert: f32,
   mode: f32,
   inside: f32,
+  // 0: flat colour; 1: linear gradient; 2: radial (see GradientFill in src/effects/types.ts).
+  gradient: f32,
+  // Gradient stops, sRGB with straight alpha.
+  stop0: vec4f,
+  stop1: vec4f,
+  // In canvas px: the gradient's centre, and its axis divided by its length
+  // (linear: t = dot(p - centre, axis) + 0.5; radial: t = length(p - centre) * axis.x).
+  centre: vec2f,
+  axis: vec2f,
 };
 @group(0) @binding(0) var below: texture_2d<f32>;
 @group(0) @binding(1) var shape: texture_2d<f32>;
@@ -220,6 +229,13 @@ struct E {
 ${COLOR_FNS}
 ${BILINEAR_FN}
 ${COMPOSITE_FN}
+fn fill_color(px: vec2i) -> vec4f {
+  if (e.gradient < 0.5) { return e.color; }
+  let d = vec2f(px) + 0.5 - e.centre;
+  let t = clamp(select(dot(d, e.axis) + 0.5, length(d) * e.axis.x, e.gradient > 1.5), 0.0, 1.0);
+  let c = mix(e.stop0, e.stop1, t);
+  return vec4f(to_linear(c.rgb), c.a * e.color.a);
+}
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let px = vec2i(id.xy);
@@ -228,7 +244,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var a = clamp(bilinear(shape, vec2f(px) + 0.5 - e.offset, 0).a, 0.0, 1.0);
   if (e.invert > 0.5) { a = 1.0 - a; }
   let m = clamp(a / max(1.0 - e.spread, 1e-4), 0.0, 1.0);
-  let fill = vec4f(e.color.rgb, e.color.a * m);
+  let c = fill_color(px);
+  let fill = vec4f(c.rgb, c.a * m);
   if (e.inside > 0.5) {
     if (b.a <= 0.0) { textureStore(dst, px, b); return; }
     textureStore(dst, px, vec4f(composite(vec4f(b.rgb, 1.0), fill, i32(e.mode)).rgb, b.a));

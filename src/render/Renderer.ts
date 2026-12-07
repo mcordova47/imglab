@@ -10,7 +10,7 @@ import {
   type Transform,
 } from "../doc/layers";
 import { findEffect } from "../effects/registry";
-import { placementOf, type AlphaFill, type EffectDef, type Placement, type ShapeSpec } from "../effects/types";
+import { placementOf, type AlphaFill, type EffectDef, type GradientFill, type Placement, type ShapeSpec } from "../effects/types";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
@@ -131,6 +131,16 @@ interface EffectsResult {
   content: Rendered | null;
   /** Drawn into the parent right after the layer, bottom first. */
   above: { active: ActiveEffect; shape: GPUTextureView }[];
+  /** The layer's bounds on the canvas, for gradient fills. */
+  bounds: Bounds;
+}
+
+/** A rectangle in canvas px. */
+interface Bounds {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 /** A layer's effect shapes and inside-effects content, cached like layer results. */
@@ -191,14 +201,51 @@ function sameExceptEffects(a: Layer, b: Layer): boolean {
 const shapeKey = (spec: ShapeSpec) =>
   spec.kind === "blur" ? `blur:${spec.sigma}` : `${spec.kind}:${spec.inner}:${spec.outer}`;
 
+/** "#rrggbb" → sRGB 0..1. */
+function hexToSrgb(hex: string): [number, number, number] {
+  const n = /^#?[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.replace("#", ""), 16) : 0;
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
 /** "#rrggbb" (sRGB) → linear RGB. */
 function hexToLinear(hex: string): [number, number, number] {
-  const n = /^#?[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.replace("#", ""), 16) : 0;
-  const lin = (v: number) => {
-    const s = v / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return [lin((n >> 16) & 255), lin((n >> 8) & 255), lin(n & 255)];
+  const lin = (s: number) => (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = hexToSrgb(hex);
+  return [lin(r), lin(g), lin(b)];
+}
+
+/**
+ * The effect shader's gradient uniforms (see EFFECT_SHADER): kind, pad, from,
+ * to, centre, axis. Zeros (kind 0) for a flat colour.
+ */
+function gradientUniforms(g: GradientFill | undefined, b: Bounds): number[] {
+  if (!g) return new Array(14).fill(0);
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  const scale = Math.max(0.01, g.scale);
+  let axis: [number, number];
+  if (g.style === "radial") {
+    axis = [1 / Math.max(1, (Math.hypot(w, h) / 2) * scale), 0];
+  } else {
+    // Counter-clockwise from the right; canvas y points down.
+    const r = (g.angle * Math.PI) / 180;
+    const dx = Math.cos(r);
+    const dy = -Math.sin(r);
+    const length = Math.max(1, (Math.abs(w * dx) + Math.abs(h * dy)) * scale);
+    axis = [dx / length, dy / length];
+  }
+  const s = g.stops;
+  return [
+    g.style === "radial" ? 2 : 1,
+    0,
+    ...hexToSrgb(s.from),
+    Math.min(1, Math.max(0, s.fromOpacity)),
+    ...hexToSrgb(s.to),
+    Math.min(1, Math.max(0, s.toOpacity)),
+    (b.x0 + b.x1) / 2,
+    (b.y0 + b.y1) / 2,
+    ...axis,
+  ];
 }
 
 /** Canvas pixel → layer pixel. */
@@ -933,7 +980,7 @@ export class Renderer {
       // Behind effects (drop shadow, outer glow) go in first, each with its own blend mode.
       for (const { active, shape } of effects?.behind ?? []) {
         const [src, dst] = next();
-        this.encodeEffect(encoder, active, layer.opacity, false, src, shape, dst);
+        this.encodeEffect(encoder, active, layer.opacity, false, src, shape, dst, effects!.bounds);
       }
       const [src, dst] = next();
       if (effects?.content) {
@@ -946,7 +993,7 @@ export class Renderer {
       // Above effects (an outline over the layer's pixels), each with its own blend mode.
       for (const { active, shape } of effects?.above ?? []) {
         const [src, dst] = next();
-        this.encodeEffect(encoder, active, layer.opacity, false, src, shape, dst);
+        this.encodeEffect(encoder, active, layer.opacity, false, src, shape, dst, effects!.bounds);
       }
     });
 
@@ -1084,7 +1131,7 @@ export class Renderer {
       field: prev && sameShape ? prev.field : null,
       effects: layer.effects,
       content: prev?.content ?? null,
-      result: { behind: [], content: null, above: [] },
+      result: { behind: [], content: null, above: [], bounds: { x0: 0, y0: 0, x1: 0, y1: 0 } },
     };
     this.effectsCache.set(layer.id, cache);
 
@@ -1106,6 +1153,7 @@ export class Renderer {
       cache.shapes.set(key, target);
     });
     const shapeOf = (e: ActiveEffect) => cache.shapes.get(e.shapeKey)!.level0;
+    const bounds = this.layerBounds(layer);
 
     // Inside effects: the placed layer, then each effect over it, ping-ponging.
     const inside = active.filter((e) => e.placement === "inside");
@@ -1117,7 +1165,7 @@ export class Renderer {
       let curView = this.placeLayer(encoder, layer, rendered);
       for (const e of inside) {
         const out = cur === a ? b : a;
-        this.encodeEffect(encoder, e, 1, true, curView, shapeOf(e), this.viewOf(out));
+        this.encodeEffect(encoder, e, 1, true, curView, shapeOf(e), this.viewOf(out), bounds);
         cur = out;
         curView = this.viewOf(out);
       }
@@ -1130,11 +1178,48 @@ export class Renderer {
     }
 
     const placed = (p: Placement) => active.filter((e) => e.placement === p).map((e) => ({ active: e, shape: shapeOf(e) }));
-    cache.result = { behind: placed("behind"), content, above: placed("above") };
+    cache.result = { behind: placed("behind"), content, above: placed("above"), bounds };
     // The blur passes counted as op passes; they belong to the effects.
     this.lastEffectPasses += this.lastOpPasses - before;
     this.lastOpPasses = before;
     return cache.result;
+  }
+
+  /**
+   * Where a layer sits on the canvas, for gradient fills: the bounding box of an
+   * image or text layer's placed rectangle (rotated and scaled), and for a group,
+   * its visible children's together (the canvas if it has none). Geometric, not
+   * alpha bounds: a text layer's raster has a little padding around the glyphs.
+   */
+  private layerBounds(layer: Layer): Bounds {
+    const out: Bounds = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    const visit = (l: Layer) => {
+      if (l.kind === "group") {
+        for (const c of l.children) if (c.visible && c.opacity > 0) visit(c);
+        return;
+      }
+      const source = this.sources.get(pixelSourceId(l));
+      if (!source) return;
+      const { width: w, height: h } = source;
+      const t = l.kind === "text" ? onPixelGrid(l.transform, w, h) : l.transform;
+      const r = (t.rotation * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(r));
+      const sin = Math.abs(Math.sin(r));
+      const sx = Math.abs(t.scaleX) * w;
+      const sy = Math.abs(t.scaleY) * h;
+      const hx = (cos * sx + sin * sy) / 2;
+      const hy = (sin * sx + cos * sy) / 2;
+      out.x0 = Math.min(out.x0, t.x - hx);
+      out.y0 = Math.min(out.y0, t.y - hy);
+      out.x1 = Math.max(out.x1, t.x + hx);
+      out.y1 = Math.max(out.y1, t.y + hy);
+    };
+    visit(layer);
+    if (out.x0 >= out.x1 || out.y0 >= out.y1) {
+      const { width, height } = this.scene.canvas!;
+      return { x0: 0, y0: 0, x1: width, y1: height };
+    }
+    return out;
   }
 
   /**
@@ -1208,9 +1293,10 @@ export class Renderer {
     below: GPUTextureView,
     shape: GPUTextureView,
     dst: GPUTextureView,
+    bounds: Bounds,
   ) {
     const { width, height } = this.scene.canvas!;
-    const buffer = this.device.createBuffer({ size: 12 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const buffer = this.device.createBuffer({ size: 24 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const { fill, effect } = e;
     this.device.queue.writeBuffer(
       buffer,
@@ -1224,8 +1310,7 @@ export class Renderer {
         fill.invert ? 1 : 0,
         blendModeIndex(effect.blend),
         inside ? 1 : 0,
-        0,
-        0,
+        ...gradientUniforms(fill.gradient, bounds),
       ]),
     );
     const pass = encoder.beginComputePass();
