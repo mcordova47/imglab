@@ -1,6 +1,7 @@
 import { addLayer, documentFromImage, imageLayer, paintLayer, type Document, type ImageRef } from "../doc/document";
 import { addMask, appendPaintOp, extendStroke, strokeOp, type PaintOp, type PaintTarget, type StrokeStyle } from "../doc/paint";
 import { greyOf, StrokeSmoother } from "../tools/brushCore";
+import { chain, DEFAULT_STABILIZER, makeStabilizer, type StabilizerSettings } from "../tools/stabilizer";
 import type { Renderer } from "../render/Renderer";
 import { STRIPES, stripes } from "./compositeCases";
 
@@ -20,10 +21,28 @@ function mousePath(x0: number, x1: number, y: number, amplitude: number): [numbe
   });
 }
 
-/** The stroke the tools draw for these pointer samples (press at the first, lift at the last). */
-export function brushStroke(style: Partial<StrokeStyle>, samples: [number, number][]): PaintOp {
+/**
+ * A hand-drawn-like line: dense samples (every ~3 px) along a gentle curve, with
+ * deterministic jitter of a few px, as a shaky mouse or trackpad gives.
+ */
+function shakyPath(x0: number, x1: number, y: number, jitter: number): [number, number][] {
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  const n = Math.round((x1 - x0) / 3);
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const t = i / n;
+    const wobble = i === 0 || i === n ? 0 : rand() * jitter;
+    return [x0 + (x1 - x0) * t, y + Math.sin(t * Math.PI) * -24 + wobble];
+  });
+}
+
+/**
+ * The stroke the tools draw for these pointer samples (press at the first, lift at
+ * the last), optionally stabilized (`canvasPerScreen` 2: as at half zoom).
+ */
+export function brushStroke(style: Partial<StrokeStyle>, samples: [number, number][], stabilizer: StabilizerSettings = DEFAULT_STABILIZER): PaintOp {
   const [x0, y0] = samples[0];
-  const smoother = new StrokeSmoother({ x: x0, y: y0 });
+  const smoother = chain(makeStabilizer(stabilizer, { x: x0, y: y0 }, 2), new StrokeSmoother({ x: x0, y: y0 }));
   let op = strokeOp(style, x0, y0);
   const [xn, yn] = samples[samples.length - 1];
   const points = [...samples.slice(1, -1).flatMap(([x, y]) => smoother.add({ x, y })), ...smoother.finish({ x: xn, y: yn })];
@@ -59,6 +78,19 @@ export function brushCases(renderer: Renderer, fixture: ImageRef): { name: strin
       brushStroke({ mode: "erase", size: 36, hardness: 0, opacity: 0.5 }, [[200, 20], [186, 80], [180, 176]]),
     ]),
   });
+
+  // The same shaky line without stabilization (top), with Rope (middle) and Window (bottom).
+  {
+    const style = { color: "#101010", size: 6, hardness: 1 };
+    cases.push({
+      name: "paint-brush-stabilizer",
+      doc: onPaintLayer([
+        brushStroke(style, shakyPath(16, 240, 50, 5)),
+        brushStroke(style, shakyPath(16, 240, 110, 5), { on: true, mode: "rope", strength: 6 }),
+        brushStroke(style, shakyPath(16, 240, 170, 5), { on: true, mode: "window", strength: 6 }),
+      ]),
+    });
+  }
 
   // Stripes with a mask painted by the brush: black hides, red reads as its grey
   // (half-hides), and the eraser takes part of the black stroke back to the mask's

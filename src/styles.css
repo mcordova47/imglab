@@ -1559,3 +1559,28 @@ button.fx-disclosure {
   background: #44444b;
   color: var(--text);
 }
+
+/* The stabilizer's string (Rope) and the pointer, while drawing. */
+.brush-rope line {
+  stroke: rgba(255, 255, 255, 0.45);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.8));
+}
+
+.brush-rope circle {
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 1;
+}
+
+.brush-rope .brush-rope-tip {
+  fill: #fff;
+}
+
+.brush-rope .brush-rope-pointer {
+  fill: rgba(255, 255, 255, 0.5);
+}
+
+.brush-strip input.brush-stabilizer-strength {
+  width: 70px;
+}

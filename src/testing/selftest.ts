@@ -36,6 +36,7 @@ import { overlaySteps } from "./overlaySelftest";
 import { openFontSteps } from "./openFontsSelftest";
 import { paintSteps } from "./paintSelftest";
 import { brushSteps } from "./brushSelftest";
+import { stabilizerSteps } from "./stabilizerSelftest";
 import { levelsSteps } from "./levelsSelftest";
 import { cutoutSteps } from "./cutoutSelftest";
 import { selectionSteps } from "./selectionSelftest";
@@ -317,6 +318,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   if (!(await paintSteps(renderer, input, output))) return false;
   if (!(await brushSteps(renderer, input, output))) return false;
+  if (!(await stabilizerSteps(renderer, input, output))) return false;
   if (!(await levelsSteps(renderer, input, output))) return false;
   if (!(await cutoutSteps(renderer, input, output))) return false;
   if (!(await selectionSteps(renderer, input, output))) return false;
