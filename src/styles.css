@@ -707,6 +707,24 @@ button.icon-button:hover:not(:disabled) {
   pointer-events: all;
 }
 
+/* Snapping (src/app/snapping.ts): the lines a drag matched, and the toolbar's magnet. */
+.snap-guide {
+  stroke: #ff3ddc;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  pointer-events: none;
+}
+
+button.snap-toggle {
+  width: 24px;
+  height: 24px;
+}
+
+button.snap-toggle.on,
+button.snap-toggle.on:hover:not(:disabled) {
+  color: #ff3ddc;
+}
+
 /* ── Text (src/ui/TextPanel.tsx, src/tools/text.tool.tsx) ── */
 
 .layer-kind-text {
