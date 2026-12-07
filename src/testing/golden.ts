@@ -1,5 +1,6 @@
 import { checkBlend } from "./blendCheck";
 import { compositeCases } from "./compositeCases";
+import { effectCases } from "./effectCases";
 import { textCases } from "./textCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
@@ -95,10 +96,19 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
   const composites: ReturnType<typeof compositeCases> = [
     ...compositeCases(renderer, { id: "test", name: "fixture", width, height }),
     ...textCases({ id: "test", name: "fixture", width, height }),
+    ...effectCases(renderer, { id: "test", name: "fixture", width, height }),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
     const image = await renderer.exportRGBA();
+    // Layers without effects must cost nothing extra.
+    const hasEffects = c.name.startsWith("fx-");
+    if (hasEffects !== renderer.lastEffectPasses > 0) {
+      failed++;
+      log(`golden: FAIL ${c.name}: ${renderer.lastEffectPasses} effect passes`);
+    } else if (hasEffects) {
+      log(`golden: ${c.name}: ${renderer.lastEffectPasses} effect passes, ${renderer.lastComposites} composites`);
+    }
     // Blend modes are also checked against an independent CPU implementation.
     if (c.blend && c.gradient) {
       const check = checkBlend(c.blend, fixture, c.gradient, image);

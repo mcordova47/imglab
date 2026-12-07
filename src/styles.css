@@ -946,3 +946,114 @@ button.icon-toggle.on {
 button.icon-toggle:disabled {
   opacity: 0.35;
 }
+
+/* ── Effects section ─────────────────────────────────────────────────────── */
+
+.effects-panel {
+  margin-bottom: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+
+.fx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fx-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.fx-row:not(.on) .fx-toggle span {
+  color: var(--muted);
+}
+
+button.fx-disclosure {
+  width: 20px;
+  height: 20px;
+}
+
+.fx-disclosure svg {
+  transition: transform 120ms ease-out;
+}
+
+.fx-disclosure.open svg {
+  transform: rotate(90deg);
+}
+
+.fx-controls {
+  padding: 0 0 6px 20px;
+}
+
+.fx-controls select,
+.fx-number input {
+  font: inherit;
+  color: var(--text);
+  background: #34343a;
+  border: 1px solid #44444b;
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
+.fx-blend {
+  flex: 1;
+  min-width: 0;
+}
+
+.fx-slider,
+.fx-angle {
+  align-items: center;
+  padding: 5px 0;
+}
+
+.fx-number {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+}
+
+.fx-controls .fx-number input {
+  grid-column: auto;
+  width: 52px;
+  padding: 1px 4px;
+  background: #1c1c1f;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.fx-unit {
+  width: 14px;
+}
+
+.fx-angle {
+  grid-template-columns: 1fr auto auto;
+  column-gap: 8px;
+}
+
+.fx-dial {
+  touch-action: none;
+}
+
+.fx-dial circle {
+  fill: #1c1c1f;
+  stroke: #44444b;
+  stroke-width: 1;
+}
+
+.fx-dial line {
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}

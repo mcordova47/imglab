@@ -45,6 +45,21 @@ export interface Transform {
 /** A blend mode id from src/render/blendModes.ts. */
 export type BlendMode = string;
 
+/**
+ * A layer effect (drop shadow, glow…): its kind (src/effects/<kind>.effect.ts),
+ * whether it's on, its own opacity (0..1) and blend mode, and the kind's params.
+ * See src/doc/effects.ts for the edits.
+ */
+export interface Effect {
+  id: string;
+  kind: string;
+  enabled: boolean;
+  opacity: number;
+  blend: BlendMode;
+  /** Numbers, or colours as sRGB hex strings. */
+  params: Readonly<Record<string, number | string>>;
+}
+
 interface LayerBase {
   id: string;
   name: string;
@@ -53,6 +68,8 @@ interface LayerBase {
   opacity: number;
   blend: BlendMode;
   ops: readonly OpInstance[];
+  /** Layer effects, drawn in canvas space around or inside the layer. Older documents load as []. */
+  effects: readonly Effect[];
 }
 
 export interface ImageLayer extends LayerBase {
@@ -175,6 +192,7 @@ const base = (name: string): Omit<LayerBase, "id"> => ({
   opacity: 1,
   blend: "normal",
   ops: defaultOps(),
+  effects: [],
 });
 
 export function rootGroup(children: readonly Layer[] = []): GroupLayer {

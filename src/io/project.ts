@@ -1,6 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import type { SourceFile } from "../app/sources";
 import { allLayers, type Document, type ImageRef } from "../doc/document";
+import { normalizeEffects } from "../doc/effects";
 import { mimeForPath } from "./files";
 
 /**
@@ -102,5 +103,7 @@ export function migrate(json: unknown): Document {
   ) {
     throw new Error("The project's document is damaged.");
   }
-  return doc as unknown as Document;
+  // Layers saved before effects existed have no `effects` list.
+  const loaded = doc as unknown as Document;
+  return { ...loaded, root: normalizeEffects(loaded.root) };
 }
