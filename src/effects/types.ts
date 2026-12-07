@@ -21,6 +21,16 @@
  *   - "inside": clipped to the layer's alpha and combined with the layer's own
  *     pixels before the layer is composited with its own opacity and blend (inner
  *     shadow, inner glow, colour overlay).
+ *   - "above": composited into the parent right after the layer, with the
+ *     effect's own blend and opacity (times the layer's opacity), like "behind"
+ *     but on top: an outline that overlaps the layer's pixels (Center, Inside).
+ *     Unlike "inside" it isn't clipped to the layer, and the layer's blend mode
+ *     doesn't apply to it.
+ *
+ * Stacking: behind effects (drop shadow lowest), then the layer with its inside
+ * effects, then above effects. An effect whose placement depends on its params
+ * (the outline: Outside sits behind, Center and Inside above) gives
+ * `placementFor`; `placement` is then its default.
  *
  * An effect is a parameter preset of that pipeline: `fill` maps its params to an
  * `AlphaFill`. Effects that need a different shape (an outline needs a distance
@@ -29,7 +39,7 @@
  */
 import type { BlendMode } from "../doc/layers";
 
-export type Placement = "behind" | "inside";
+export type Placement = "behind" | "inside" | "above";
 
 /** Param values: numbers, or colours as sRGB hex strings like "#000000". */
 export type EffectParamValue = number | string;
@@ -73,12 +83,22 @@ export interface EffectChoiceParam {
 
 export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam | EffectChoiceParam;
 
-/** How the shape is made from the layer. Only "blur" exists so far; an outline adds e.g. "distance". */
-export interface ShapeSpec {
-  kind: "blur";
-  /** Gaussian sigma in canvas pixels (0 = the hard shape). */
-  sigma: number;
-}
+/** How the shape is made from the layer (see the top of this file). */
+export type ShapeSpec =
+  | {
+      kind: "blur";
+      /** Gaussian sigma in canvas pixels (0 = the hard shape). */
+      sigma: number;
+    }
+  | {
+      kind: "distance";
+      /**
+       * The band, as signed distances from the edge in canvas px (negative
+       * inside the shape): covered where inner ≤ d ≤ outer.
+       */
+      inner: number;
+      outer: number;
+    };
 
 /** The generic pipeline's inputs (see the top of this file). */
 export interface AlphaFill {
@@ -97,6 +117,8 @@ export interface EffectDef {
   kind: string;
   name: string;
   placement: Placement;
+  /** Where an effect of these params goes, if that depends on them (default `placement`). */
+  placementFor?: (params: EffectParams) => Placement;
   /**
    * Stacking within a placement, low first (drawn first): as in Photoshop, the
    * order is fixed. Photoshop's, bottom to top: behind, drop shadow (0) then outer
@@ -122,6 +144,11 @@ export function defineEffect(def: EffectDef): EffectDef {
     if (!/^[a-z][a-zA-Z0-9]*$/.test(p.key)) throw new Error(`effect ${def.kind}: bad param key "${p.key}"`);
   }
   return def;
+}
+
+/** Where an effect with these params is drawn. */
+export function placementOf(def: EffectDef, params: EffectParams): Placement {
+  return def.placementFor?.(params) ?? def.placement;
 }
 
 /** A param's value on an effect, falling back to its default. */

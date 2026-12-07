@@ -31,6 +31,7 @@ import { moveToolSteps } from "./moveSelftest";
 import { textMoveSteps } from "./textMoveSelftest";
 import { effectsSteps } from "./effectsSelftest";
 import { glowsSteps } from "./glowsSelftest";
+import { outlineSteps } from "./outlineSelftest";
 import { openFontSteps } from "./openFontsSelftest";
 import { textSession } from "../app/textEditing";
 import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
@@ -302,6 +303,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   // Effects end in a project of their own; the steps after this start their own documents.
   if (!(await effectsSteps(renderer, output))) return false;
   if (!(await glowsSteps(renderer, output))) return false;
+  if (!(await outlineSteps(renderer, output))) return false;
   // The move tool's steps and the round trip each start their own document.
   if (!(await moveToolSteps(renderer, input, output))) return false;
   if (!(await textMoveSteps(renderer, output))) return false;

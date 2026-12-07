@@ -10,11 +10,12 @@ import {
   type Transform,
 } from "../doc/layers";
 import { findEffect } from "../effects/registry";
-import type { AlphaFill, EffectDef, ShapeSpec } from "../effects/types";
+import { placementOf, type AlphaFill, type EffectDef, type Placement, type ShapeSpec } from "../effects/types";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
 import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
 import { blendModeIndex } from "./blendModes";
+import { DistanceFields } from "./distanceField";
 import {
   COMPOSITE_SHADER,
   DISPLAY_SHADER,
@@ -117,6 +118,7 @@ interface ActiveEffect {
   effect: Effect;
   def: EffectDef;
   fill: AlphaFill;
+  placement: Placement;
   /** Which shape it reads (effects with equal shapes share one). */
   shapeKey: string;
 }
@@ -127,6 +129,8 @@ interface EffectsResult {
   behind: { active: ActiveEffect; shape: GPUTextureView }[];
   /** The layer's pixels with its inside effects, in canvas space; replaces the layer's own pixels. */
   content: Rendered | null;
+  /** Drawn into the parent right after the layer, bottom first. */
+  above: { active: ActiveEffect; shape: GPUTextureView }[];
 }
 
 /** A layer's effect shapes and inside-effects content, cached like layer results. */
@@ -136,6 +140,8 @@ interface EffectsCache {
   transform: Transform | null;
   epoch: number;
   shapes: Map<string, WorkTexture>;
+  /** The signed distance field "distance" shapes are cut from (see distanceField.ts). */
+  field: GPUTexture | null;
   effects: readonly Effect[];
   content: WorkTexture | null;
   result: EffectsResult;
@@ -182,7 +188,8 @@ function sameExceptEffects(a: Layer, b: Layer): boolean {
 }
 
 /** Effects with equal shape specs share one shape texture. */
-const shapeKey = (spec: ShapeSpec) => `${spec.kind}:${spec.sigma}`;
+const shapeKey = (spec: ShapeSpec) =>
+  spec.kind === "blur" ? `blur:${spec.sigma}` : `${spec.kind}:${spec.inner}:${spec.outer}`;
 
 /** "#rrggbb" (sRGB) → linear RGB. */
 function hexToLinear(hex: string): [number, number, number] {
@@ -263,6 +270,7 @@ export class Renderer {
   private readonly outputPipeline: GPUComputePipeline;
   private readonly compositePipeline: GPUComputePipeline;
   private readonly effectPipeline: GPUComputePipeline;
+  private readonly distance: DistanceFields;
   private readonly mipPipeline: GPURenderPipeline;
   private readonly srgbMipPipeline: GPURenderPipeline;
   private readonly displayPipeline: GPURenderPipeline;
@@ -333,6 +341,7 @@ export class Renderer {
     this.outputPipeline = compute("output", OUTPUT_SHADER, "auto");
     this.compositePipeline = compute("composite", COMPOSITE_SHADER, "auto");
     this.effectPipeline = compute("effect", EFFECT_SHADER, "auto");
+    this.distance = new DistanceFields(device, (label, code) => compute(label, code, "auto"));
 
     const render = (label: string, code: string, targetFormat: GPUTextureFormat) => {
       const module = this.shaderModule(label, code);
@@ -606,6 +615,7 @@ export class Renderer {
       this.scratch.delete(key);
     }
     this.usedScratch.clear();
+    this.distance.release();
   }
 
   /** Destroy cached results for layers not in `keep` (GPU work in flight finishes first). */
@@ -627,6 +637,7 @@ export class Renderer {
     const c = this.effectsCache.get(layerId);
     if (!c) return;
     c.shapes.forEach((t) => t.texture.destroy());
+    c.field?.destroy();
     c.content?.texture.destroy();
     this.effectsCache.delete(layerId);
   }
@@ -932,6 +943,11 @@ export class Renderer {
       } else {
         this.encodeComposite(encoder, layer, rendered, src, dst);
       }
+      // Above effects (an outline over the layer's pixels), each with its own blend mode.
+      for (const { active, shape } of effects?.above ?? []) {
+        const [src, dst] = next();
+        this.encodeEffect(encoder, active, layer.opacity, false, src, shape, dst);
+      }
     });
 
     const ops = this.activeOps(group.ops);
@@ -1030,7 +1046,7 @@ export class Renderer {
       const def = findEffect(effect.kind);
       if (!def || !effect.enabled || effect.opacity <= 0) continue;
       const fill = def.fill(effect.params);
-      out.push({ effect, def, fill, shapeKey: shapeKey(fill.shape) });
+      out.push({ effect, def, fill, placement: placementOf(def, effect.params), shapeKey: shapeKey(fill.shape) });
     }
     return out.sort((x, y) => x.def.order - y.def.order);
   }
@@ -1056,15 +1072,19 @@ export class Renderer {
 
     const before = this.lastOpPasses;
     const { width, height } = this.scene.canvas!;
-    if (prev && !sameShape) prev.shapes.forEach((t) => t.texture.destroy());
+    if (prev && !sameShape) {
+      prev.shapes.forEach((t) => t.texture.destroy());
+      prev.field?.destroy();
+    }
     const cache: EffectsCache = {
       rendered,
       transform,
       epoch: this.epoch,
       shapes: prev && sameShape ? prev.shapes : new Map(),
+      field: prev && sameShape ? prev.field : null,
       effects: layer.effects,
       content: prev?.content ?? null,
-      result: { behind: [], content: null },
+      result: { behind: [], content: null, above: [] },
     };
     this.effectsCache.set(layer.id, cache);
 
@@ -1075,6 +1095,10 @@ export class Renderer {
       t.texture.destroy();
       cache.shapes.delete(key);
     }
+    if (cache.field && !active.some((e) => e.fill.shape.kind === "distance")) {
+      cache.field.destroy();
+      cache.field = null;
+    }
     keys.forEach((key, slot) => {
       if (cache.shapes.has(key)) return;
       const target = this.createWorkTexture(width, height, `effect shape ${layer.id} ${key}`, false);
@@ -1084,7 +1108,7 @@ export class Renderer {
     const shapeOf = (e: ActiveEffect) => cache.shapes.get(e.shapeKey)!.level0;
 
     // Inside effects: the placed layer, then each effect over it, ping-ponging.
-    const inside = active.filter((e) => e.def.placement === "inside");
+    const inside = active.filter((e) => e.placement === "inside");
     let content: Rendered | null = null;
     if (inside.length) {
       const [a, b] = this.scratchPair(width, height);
@@ -1105,10 +1129,8 @@ export class Renderer {
       cache.content = null;
     }
 
-    cache.result = {
-      behind: active.filter((e) => e.def.placement === "behind").map((e) => ({ active: e, shape: shapeOf(e) })),
-      content,
-    };
+    const placed = (p: Placement) => active.filter((e) => e.placement === p).map((e) => ({ active: e, shape: shapeOf(e) }));
+    cache.result = { behind: placed("behind"), content, above: placed("above") };
     // The blur passes counted as op passes; they belong to the effects.
     this.lastEffectPasses += this.lastOpPasses - before;
     this.lastOpPasses = before;
@@ -1134,10 +1156,11 @@ export class Renderer {
   }
 
   /**
-   * Make one shape into `target` (canvas size). The only generator so far: the
-   * placed layer, Gaussian-blurred by the Blur adjustment's own multi-pass
-   * downsampling blur. A new shape kind (e.g. a jump-flood distance field for
-   * outlines) adds a `ShapeSpec` variant and a case here.
+   * Make one shape into `target` (canvas size). "blur": the placed layer,
+   * Gaussian-blurred by the Blur adjustment's own multi-pass downsampling blur.
+   * "distance": a band of the layer's signed distance field (made once per layer
+   * shape and kept in its effects cache; see distanceField.ts). A new shape kind
+   * adds a `ShapeSpec` variant and a case here.
    */
   private encodeShape(
     encoder: GPUCommandEncoder,
@@ -1159,6 +1182,18 @@ export class Renderer {
           params: { radius: spec.sigma },
         };
         this.encodeOps(encoder, [blur], placed, target, width, height);
+        break;
+      }
+      case "distance": {
+        const cache = this.effectsCache.get(layer.id)!;
+        if (!cache.field) {
+          const placed = this.placeLayer(encoder, layer, rendered);
+          const { field, passes } = this.distance.encodeField(encoder, placed, width, height);
+          cache.field = field;
+          this.lastOpPasses += passes; // moved to lastEffectPasses by renderEffects
+        }
+        this.pendingBuffers.push(this.distance.encodeBand(encoder, cache.field, spec.inner, spec.outer, target.level0));
+        this.lastOpPasses++;
         break;
       }
     }
