@@ -1,6 +1,7 @@
 import { getOp, opRegistry } from "../ops/registry";
 import type { ParamValue } from "../ops/types";
 import type { EffectParamValue } from "../effects/types";
+import type { MaskBase, PaintOp } from "./paint";
 
 /**
  * The layer tree. Every node — image or group — has the same few properties:
@@ -71,6 +72,24 @@ interface LayerBase {
   ops: readonly OpInstance[];
   /** Layer effects, drawn in canvas space around or inside the layer. Older documents load as []. */
   effects: readonly Effect[];
+  /** Optional layer mask (never on the whole image). See `LayerMask`. */
+  mask?: LayerMask;
+}
+
+/**
+ * A layer mask, in canvas space: grey levels drawn by paint ops (src/doc/paint.ts)
+ * over a starting state, white revealing and black hiding. When the parent
+ * composites the layer, the mask multiplies its alpha; for a group, its composite.
+ * Effects are made from the masked shape (a shadow follows what the mask leaves),
+ * as Photoshop does by default.
+ */
+export interface LayerMask {
+  enabled: boolean;
+  /** Swap shown and hidden. Absent means false. */
+  inverted?: boolean;
+  /** Before any ops: everything shown, or everything hidden. */
+  base: MaskBase;
+  ops: readonly PaintOp[];
 }
 
 export interface ImageLayer extends LayerBase {
@@ -124,7 +143,17 @@ export interface GroupLayer extends LayerBase {
   children: readonly Layer[];
 }
 
-export type Layer = ImageLayer | TextLayer | GroupLayer;
+/**
+ * Pixels painted on the canvas: transparent and canvas-size, made by its paint ops
+ * (brush strokes, fills, placed rasters). No transform: it's drawn in canvas space.
+ */
+export interface PaintLayer extends LayerBase {
+  kind: "paint";
+  /** Bottom to top. */
+  paint: readonly PaintOp[];
+}
+
+export type Layer = ImageLayer | TextLayer | GroupLayer | PaintLayer;
 
 export const TEXT_STYLE_KEYS = [
   "text",
@@ -213,6 +242,11 @@ export function imageLayer(source: ImageRef, canvas: { width: number; height: nu
     source,
     transform: { x: canvas.width / 2, y: canvas.height / 2, scaleX: 1, scaleY: 1, rotation: 0 },
   };
+}
+
+/** An empty paint layer. */
+export function paintLayer(name = "Paint"): PaintLayer {
+  return { ...base(name), id: newUid("paint"), kind: "paint", paint: [] };
 }
 
 // ── Queries ───────────────────────────────────────────────────────────────────

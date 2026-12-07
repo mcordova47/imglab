@@ -1,7 +1,7 @@
 import { numberParams, type OpDef } from "../ops/types";
 import { blendFnWgsl } from "./blendModes";
 
-const COLOR_FNS = /* wgsl */ `
+export const COLOR_FNS = /* wgsl */ `
 fn to_linear(s: vec3f) -> vec3f {
   return select(pow((s + 0.055) / 1.055, vec3f(2.4)), s / 12.92, s <= vec3f(0.04045));
 }
@@ -126,7 +126,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
  * blend mode, following the W3C compositing model (colours blended in
  * sRGB-encoded space). Inputs and output are linear.
  */
-const COMPOSITE_FN = /* wgsl */ `
+export const COMPOSITE_FN = /* wgsl */ `
 ${blendFnWgsl()}
 fn composite(b: vec4f, s: vec4f, mode: i32) -> vec4f {
   if (s.a <= 0.0) { return b; }
@@ -146,8 +146,14 @@ fn composite(b: vec4f, s: vec4f, mode: i32) -> vec4f {
  * copied without filtering, otherwise sampled from mip `lod` with antialiased
  * edges. Then opacity, then the blend mode, following the W3C compositing model
  * (straight alpha; colours blended in sRGB-encoded space).
- * Uniform (16 floats): m.abcd, t.ef, layer size, opacity, mode, lod, exact, edge, pad×3.
+ * Uniform (16 floats): m.abcd, t.ef, layer size, opacity, mode, lod, exact, edge,
+ * mask, mask_base, mask_invert.
  * `edge` is canvas pixels per layer pixel, for the antialiased edge width.
+ *
+ * A layer mask (see LayerMask in src/doc/layers.ts) multiplies the layer's alpha
+ * at canvas pixel px: `mask` 0 = none, 1 = only its starting state `mask_base`
+ * (no ops drawn yet), 2 = `mask_tex`, the ops drawn over that state (RGBA, read
+ * as sRGB grey; transparent shows the starting state). `mask_invert` swaps it.
  */
 export const COMPOSITE_SHADER = /* wgsl */ `
 struct C {
@@ -159,14 +165,26 @@ struct C {
   lod: f32,
   exact: f32,
   edge: f32,
+  mask: f32,
+  mask_base: f32,
+  mask_invert: f32,
 };
 @group(0) @binding(0) var below: texture_2d<f32>;
 @group(0) @binding(1) var layer: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var<uniform> c: C;
+@group(0) @binding(5) var mask_tex: texture_2d<f32>;
 ${COLOR_FNS}
 ${COMPOSITE_FN}
+fn mask_value(px: vec2i) -> f32 {
+  var m = c.mask_base;
+  if (c.mask > 1.5) {
+    let t = textureLoad(mask_tex, px, 0);
+    m = mix(m, clamp(to_srgb(vec3f(luma(max(t.rgb, vec3f(0.0))))).x, 0.0, 1.0), clamp(t.a, 0.0, 1.0));
+  }
+  return select(m, 1.0 - m, c.mask_invert > 0.5);
+}
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let px = vec2i(id.xy);
@@ -186,6 +204,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     s.a *= clamp(min(d.x, d.y) * c.edge + 0.5, 0.0, 1.0);
   }
   s.a *= c.opacity;
+  if (c.mask > 0.5) { s.a *= mask_value(px); }
   textureStore(dst, px, composite(b, s, i32(c.mode)));
 }
 `;
@@ -255,7 +274,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-const FULLSCREEN_VS = /* wgsl */ `
+export const FULLSCREEN_VS = /* wgsl */ `
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
