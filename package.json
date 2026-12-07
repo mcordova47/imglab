@@ -19,6 +19,7 @@
     "check": "tsc --noEmit && vitest run",
     "icon": "node scripts/icon.mjs",
     "version:bump": "npm version --no-git-tag-version",
+    "release": "node scripts/release.mjs",
     "setup:updater": "node scripts/setup-updater.mjs"
   },
   "dependencies": {
