@@ -8,11 +8,30 @@ on:
   push:
     branches: [main]
 
+# A newer push to a pull request cancels its older run. Runs on main are never
+# cancelled, so every merge gets a complete check.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which parts changed, so the macOS job (free macOS runners can sit in the queue
+  # for a long time) only runs when Rust code or its dependencies did.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'src-tauri/**'
+              - '.github/workflows/ci.yml'
+
   web:
     name: Type-check and unit tests
     runs-on: ubuntu-latest
@@ -27,6 +46,8 @@ jobs:
 
   rust:
     name: Rust format and lint
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     defaults:
       run:
