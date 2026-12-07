@@ -58,6 +58,39 @@ export function layerToCanvas(t: Transform, w: number, h: number): Affine {
   return [a, b, c, d, t.x - a * (w / 2) - c * (h / 2), t.y - b * (w / 2) - d * (h / 2)];
 }
 
+/**
+ * A placed layer's own space → canvas pixels: the origin at the layer's centre, in
+ * unscaled layer pixels, so layer pixel (u, v) is the point (u − w/2, v − h/2).
+ * It doesn't depend on the layer's pixel size, so a text layer's mask doesn't move
+ * when its raster grows. A linked mask lives in this space (see `maskFrame`).
+ */
+export function layerFrame(t: Transform): Affine {
+  const cos = Math.cos(rad(t.rotation));
+  const sin = Math.sin(rad(t.rotation));
+  return [cos * t.scaleX, sin * t.scaleX, -sin * t.scaleY, cos * t.scaleY, t.x, t.y];
+}
+
+/**
+ * Where a layer's mask lives: for a layer placed by a transform (image, text), its
+ * own space (`layerFrame`), so the mask moves, scales, rotates and flips with it;
+ * null for paint layers and groups, whose masks are in canvas pixels.
+ */
+export function maskFrame(l: Layer): Affine | null {
+  return hasTransform(l) ? layerFrame(l.transform) : null;
+}
+
+/** The smallest and largest factor by which `m` stretches lengths (its singular values). */
+export function stretch(m: Affine): { min: number; max: number } {
+  const [a, b, c, d] = m;
+  const s = a * a + b * b + c * c + d * d;
+  const det = Math.abs(a * d - b * c);
+  const max = Math.sqrt((s + Math.sqrt(Math.max(0, s * s - 4 * det * det))) / 2);
+  return { min: max ? det / max : 0, max };
+}
+
+/** True if `m` can be inverted (it doesn't collapse the plane to a line or a point). */
+export const invertible = (m: Affine) => Math.abs(m[0] * m[3] - m[1] * m[2]) > 1e-12;
+
 export function invert(m: Affine): Affine {
   const [a, b, c, d, e, f] = m;
   const det = a * d - b * c;

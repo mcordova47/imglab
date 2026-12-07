@@ -77,7 +77,9 @@ interface LayerBase {
 }
 
 /**
- * A layer mask, in canvas space: grey levels drawn by paint ops (src/doc/paint.ts)
+ * A layer mask: grey levels drawn by paint ops (src/doc/paint.ts), in the layer's
+ * own space for image and text layers (linked: it moves with the layer) and in
+ * canvas space for paint layers and groups,
  * over a starting state, white revealing and black hiding. When the parent
  * composites the layer, the mask multiplies its alpha; for a group, its composite.
  * Effects are made from the masked shape (a shadow follows what the mask leaves),

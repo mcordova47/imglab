@@ -1,0 +1,1053 @@
+{
+ "format": "imglab",
+ "version": 1,
+ "document": {
+  "name": "fixture",
+  "canvas": {
+   "width": 256,
+   "height": 192
+  },
+  "root": {
+   "name": "Whole image",
+   "visible": true,
+   "opacity": 1,
+   "blend": "normal",
+   "ops": [
+    {
+     "uid": "op53",
+     "opId": "exposure",
+     "enabled": true,
+     "params": {
+      "stops": 0
+     }
+    },
+    {
+     "uid": "op54",
+     "opId": "brightness",
+     "enabled": true,
+     "params": {
+      "amount": 0
+     }
+    },
+    {
+     "uid": "op55",
+     "opId": "contrast",
+     "enabled": true,
+     "params": {
+      "amount": 0
+     }
+    },
+    {
+     "uid": "op56",
+     "opId": "levels",
+     "enabled": true,
+     "params": {
+      "in_black": 0,
+      "gamma": 1,
+      "in_white": 255,
+      "out_black": 0,
+      "out_white": 255
+     }
+    },
+    {
+     "uid": "op57",
+     "opId": "curves",
+     "enabled": true,
+     "params": {
+      "curves": {
+       "master": [
+        {
+         "x": 0,
+         "y": 0
+        },
+        {
+         "x": 1,
+         "y": 1
+        }
+       ],
+       "r": [
+        {
+         "x": 0,
+         "y": 0
+        },
+        {
+         "x": 1,
+         "y": 1
+        }
+       ],
+       "g": [
+        {
+         "x": 0,
+         "y": 0
+        },
+        {
+         "x": 1,
+         "y": 1
+        }
+       ],
+       "b": [
+        {
+         "x": 0,
+         "y": 0
+        },
+        {
+         "x": 1,
+         "y": 1
+        }
+       ]
+      }
+     }
+    },
+    {
+     "uid": "op58",
+     "opId": "shadows-highlights",
+     "enabled": true,
+     "params": {
+      "shadows": 0,
+      "highlights": 0
+     }
+    },
+    {
+     "uid": "op59",
+     "opId": "white-balance",
+     "enabled": true,
+     "params": {
+      "temperature": 0,
+      "tint": 0
+     }
+    },
+    {
+     "uid": "op60",
+     "opId": "saturation",
+     "enabled": true,
+     "params": {
+      "amount": 0
+     }
+    },
+    {
+     "uid": "op61",
+     "opId": "blur",
+     "enabled": true,
+     "params": {
+      "radius": 0
+     }
+    },
+    {
+     "uid": "op62",
+     "opId": "threshold",
+     "enabled": true,
+     "params": {
+      "level": 0,
+      "softness": 0
+     }
+    },
+    {
+     "uid": "op63",
+     "opId": "invert",
+     "enabled": true,
+     "params": {
+      "amount": 0
+     }
+    },
+    {
+     "uid": "op64",
+     "opId": "color-to-alpha",
+     "enabled": true,
+     "params": {
+      "color": "#ffffff",
+      "opacity": 0,
+      "transparency": 0
+     }
+    }
+   ],
+   "effects": [],
+   "id": "root",
+   "kind": "group",
+   "children": [
+    {
+     "name": "fixture",
+     "visible": true,
+     "opacity": 1,
+     "blend": "normal",
+     "ops": [
+      {
+       "uid": "op40",
+       "opId": "exposure",
+       "enabled": true,
+       "params": {
+        "stops": 0
+       }
+      },
+      {
+       "uid": "op41",
+       "opId": "brightness",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op42",
+       "opId": "contrast",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op43",
+       "opId": "levels",
+       "enabled": true,
+       "params": {
+        "in_black": 0,
+        "gamma": 1,
+        "in_white": 255,
+        "out_black": 0,
+        "out_white": 255
+       }
+      },
+      {
+       "uid": "op44",
+       "opId": "curves",
+       "enabled": true,
+       "params": {
+        "curves": {
+         "master": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "r": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "g": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "b": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "uid": "op45",
+       "opId": "shadows-highlights",
+       "enabled": true,
+       "params": {
+        "shadows": 0,
+        "highlights": 0
+       }
+      },
+      {
+       "uid": "op46",
+       "opId": "white-balance",
+       "enabled": true,
+       "params": {
+        "temperature": 0,
+        "tint": 0
+       }
+      },
+      {
+       "uid": "op47",
+       "opId": "saturation",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op48",
+       "opId": "blur",
+       "enabled": true,
+       "params": {
+        "radius": 0
+       }
+      },
+      {
+       "uid": "op49",
+       "opId": "threshold",
+       "enabled": true,
+       "params": {
+        "level": 0,
+        "softness": 0
+       }
+      },
+      {
+       "uid": "op50",
+       "opId": "invert",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op51",
+       "opId": "color-to-alpha",
+       "enabled": true,
+       "params": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "transparency": 0
+       }
+      }
+     ],
+     "effects": [],
+     "id": "layer52",
+     "kind": "image",
+     "source": {
+      "id": "test",
+      "name": "fixture",
+      "width": 256,
+      "height": 192
+     },
+     "transform": {
+      "x": 128,
+      "y": 96,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+     }
+    },
+    {
+     "name": "stripes",
+     "visible": true,
+     "opacity": 1,
+     "blend": "normal",
+     "ops": [
+      {
+       "uid": "op1",
+       "opId": "exposure",
+       "enabled": true,
+       "params": {
+        "stops": 0
+       }
+      },
+      {
+       "uid": "op2",
+       "opId": "brightness",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op3",
+       "opId": "contrast",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op4",
+       "opId": "levels",
+       "enabled": true,
+       "params": {
+        "in_black": 0,
+        "gamma": 1,
+        "in_white": 255,
+        "out_black": 0,
+        "out_white": 255
+       }
+      },
+      {
+       "uid": "op5",
+       "opId": "curves",
+       "enabled": true,
+       "params": {
+        "curves": {
+         "master": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "r": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "g": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "b": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "uid": "op6",
+       "opId": "shadows-highlights",
+       "enabled": true,
+       "params": {
+        "shadows": 0,
+        "highlights": 0
+       }
+      },
+      {
+       "uid": "op7",
+       "opId": "white-balance",
+       "enabled": true,
+       "params": {
+        "temperature": 0,
+        "tint": 0
+       }
+      },
+      {
+       "uid": "op8",
+       "opId": "saturation",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op9",
+       "opId": "blur",
+       "enabled": true,
+       "params": {
+        "radius": 0
+       }
+      },
+      {
+       "uid": "op10",
+       "opId": "threshold",
+       "enabled": true,
+       "params": {
+        "level": 0,
+        "softness": 0
+       }
+      },
+      {
+       "uid": "op11",
+       "opId": "invert",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op12",
+       "opId": "color-to-alpha",
+       "enabled": true,
+       "params": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "transparency": 0
+       }
+      }
+     ],
+     "effects": [],
+     "id": "layer13",
+     "kind": "image",
+     "source": {
+      "id": "stripes",
+      "name": "stripes",
+      "width": 96,
+      "height": 64
+     },
+     "transform": {
+      "x": 120,
+      "y": 96,
+      "scaleX": -1.6,
+      "scaleY": 1.2,
+      "rotation": -25
+     },
+     "mask": {
+      "enabled": true,
+      "base": "reveal",
+      "ops": [
+       {
+        "type": "fill",
+        "id": "paint65",
+        "mode": "paint",
+        "color": "#000000",
+        "opacity": 1,
+        "region": {
+         "kind": "ellipse",
+         "x": 96,
+         "y": 60,
+         "width": 70,
+         "height": 60
+        }
+       },
+       {
+        "type": "stroke",
+        "id": "paint66",
+        "mode": "paint",
+        "color": "#000000",
+        "size": 30,
+        "hardness": 0,
+        "opacity": 1,
+        "spacing": 0.1,
+        "points": [
+         50,
+         40,
+         90,
+         150
+        ]
+       },
+       {
+        "type": "stroke",
+        "id": "paint67",
+        "mode": "paint",
+        "color": "#808080",
+        "size": 20,
+        "hardness": 1,
+        "opacity": 1,
+        "spacing": 0.1,
+        "points": [
+         40,
+         140,
+         47.83,
+         142.7,
+         55.65,
+         145.2,
+         63.48,
+         147.31,
+         71.3,
+         148.88,
+         79.13,
+         149.79,
+         86.96,
+         149.98,
+         94.78,
+         149.42,
+         102.61,
+         148.17,
+         110.43,
+         146.31,
+         118.26,
+         143.98,
+         126.09,
+         141.36,
+         133.91,
+         138.64,
+         141.74,
+         136.02,
+         149.57,
+         133.69,
+         157.39,
+         131.83,
+         165.22,
+         130.58,
+         173.04,
+         130.02,
+         180.87,
+         130.21,
+         188.7,
+         131.12,
+         196.52,
+         132.69,
+         204.35,
+         134.8,
+         212.17,
+         137.3,
+         220,
+         140
+        ]
+       },
+       {
+        "type": "fill",
+        "id": "paint68",
+        "mode": "paint",
+        "color": "#000000",
+        "opacity": 1,
+        "region": {
+         "kind": "combined",
+         "steps": [
+          {
+           "op": "add",
+           "shape": {
+            "kind": "polygon",
+            "points": [
+             140,
+             20,
+             200,
+             40,
+             170,
+             90
+            ]
+           }
+          },
+          {
+           "op": "subtract",
+           "shape": {
+            "kind": "rect",
+            "x": 160,
+            "y": 30,
+            "width": 15,
+            "height": 15
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "name": "stripes",
+     "visible": true,
+     "opacity": 1,
+     "blend": "normal",
+     "ops": [
+      {
+       "uid": "op14",
+       "opId": "exposure",
+       "enabled": true,
+       "params": {
+        "stops": 0
+       }
+      },
+      {
+       "uid": "op15",
+       "opId": "brightness",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op16",
+       "opId": "contrast",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op17",
+       "opId": "levels",
+       "enabled": true,
+       "params": {
+        "in_black": 0,
+        "gamma": 1,
+        "in_white": 255,
+        "out_black": 0,
+        "out_white": 255
+       }
+      },
+      {
+       "uid": "op18",
+       "opId": "curves",
+       "enabled": true,
+       "params": {
+        "curves": {
+         "master": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "r": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "g": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "b": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "uid": "op19",
+       "opId": "shadows-highlights",
+       "enabled": true,
+       "params": {
+        "shadows": 0,
+        "highlights": 0
+       }
+      },
+      {
+       "uid": "op20",
+       "opId": "white-balance",
+       "enabled": true,
+       "params": {
+        "temperature": 0,
+        "tint": 0
+       }
+      },
+      {
+       "uid": "op21",
+       "opId": "saturation",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op22",
+       "opId": "blur",
+       "enabled": true,
+       "params": {
+        "radius": 0
+       }
+      },
+      {
+       "uid": "op23",
+       "opId": "threshold",
+       "enabled": true,
+       "params": {
+        "level": 0,
+        "softness": 0
+       }
+      },
+      {
+       "uid": "op24",
+       "opId": "invert",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op25",
+       "opId": "color-to-alpha",
+       "enabled": true,
+       "params": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "transparency": 0
+       }
+      }
+     ],
+     "effects": [],
+     "id": "layer26",
+     "kind": "image",
+     "source": {
+      "id": "stripes",
+      "name": "stripes",
+      "width": 96,
+      "height": 64
+     },
+     "transform": {
+      "x": 200,
+      "y": 60,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 40
+     },
+     "mask": {
+      "enabled": true,
+      "base": "hide",
+      "ops": [
+       {
+        "type": "raster",
+        "id": "paint69",
+        "source": {
+         "id": "soft-disc",
+         "name": "soft-disc",
+         "width": 64,
+         "height": 64
+        },
+        "transform": {
+         "x": 205,
+         "y": 62,
+         "scaleX": 1.5,
+         "scaleY": 1.2,
+         "rotation": 10
+        },
+        "opacity": 1
+       }
+      ]
+     }
+    },
+    {
+     "name": "",
+     "visible": true,
+     "opacity": 1,
+     "blend": "normal",
+     "ops": [
+      {
+       "uid": "op27",
+       "opId": "exposure",
+       "enabled": true,
+       "params": {
+        "stops": 0
+       }
+      },
+      {
+       "uid": "op28",
+       "opId": "brightness",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op29",
+       "opId": "contrast",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op30",
+       "opId": "levels",
+       "enabled": true,
+       "params": {
+        "in_black": 0,
+        "gamma": 1,
+        "in_white": 255,
+        "out_black": 0,
+        "out_white": 255
+       }
+      },
+      {
+       "uid": "op31",
+       "opId": "curves",
+       "enabled": true,
+       "params": {
+        "curves": {
+         "master": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "r": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "g": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ],
+         "b": [
+          {
+           "x": 0,
+           "y": 0
+          },
+          {
+           "x": 1,
+           "y": 1
+          }
+         ]
+        }
+       }
+      },
+      {
+       "uid": "op32",
+       "opId": "shadows-highlights",
+       "enabled": true,
+       "params": {
+        "shadows": 0,
+        "highlights": 0
+       }
+      },
+      {
+       "uid": "op33",
+       "opId": "white-balance",
+       "enabled": true,
+       "params": {
+        "temperature": 0,
+        "tint": 0
+       }
+      },
+      {
+       "uid": "op34",
+       "opId": "saturation",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op35",
+       "opId": "blur",
+       "enabled": true,
+       "params": {
+        "radius": 0
+       }
+      },
+      {
+       "uid": "op36",
+       "opId": "threshold",
+       "enabled": true,
+       "params": {
+        "level": 0,
+        "softness": 0
+       }
+      },
+      {
+       "uid": "op37",
+       "opId": "invert",
+       "enabled": true,
+       "params": {
+        "amount": 0
+       }
+      },
+      {
+       "uid": "op38",
+       "opId": "color-to-alpha",
+       "enabled": true,
+       "params": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "transparency": 0
+       }
+      }
+     ],
+     "effects": [],
+     "text": "cedar",
+     "fontFamily": "Helvetica",
+     "fontWeight": 700,
+     "italic": false,
+     "fontSize": 48,
+     "tracking": 0,
+     "lineHeight": 1.1,
+     "align": "center",
+     "fill": {
+      "kind": "solid",
+      "color": "#ffffff"
+     },
+     "id": "text39",
+     "kind": "text",
+     "transform": {
+      "x": 150.3,
+      "y": 140.6,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": -10
+     },
+     "mask": {
+      "enabled": true,
+      "base": "reveal",
+      "ops": [
+       {
+        "type": "fill",
+        "id": "paint70",
+        "mode": "paint",
+        "color": "#000000",
+        "opacity": 1,
+        "region": {
+         "kind": "rect",
+         "x": 150,
+         "y": 0,
+         "width": 106,
+         "height": 192
+        }
+       },
+       {
+        "type": "stroke",
+        "id": "paint71",
+        "mode": "paint",
+        "color": "#000000",
+        "size": 8,
+        "hardness": 1,
+        "opacity": 1,
+        "spacing": 0.1,
+        "points": [
+         110,
+         120,
+         140,
+         160
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "geometry": {
+   "quarterTurns": 0,
+   "straighten": 0,
+   "crop": null
+  }
+ }
+}

@@ -1,4 +1,5 @@
-import { identityOutput, type Affine, type OutputTransform } from "../doc/geometry";
+import { compose, IDENTITY, identityOutput, type Affine, type OutputTransform } from "../doc/geometry";
+import { invert, layerToCanvas, maskFrame, stretch } from "../doc/transform";
 import {
   findLayer,
   pixelSourceId,
@@ -227,6 +228,8 @@ function sameExceptOutside(a: Layer, b: Layer): boolean {
   return kb.every((k) => outside(k) || a[k] === b[k]) && ka.every((k) => outside(k) || k in b);
 }
 
+const isAffine = (p: Transform | Affine): p is Affine => Array.isArray(p);
+
 /** Layer kinds drawn in canvas space (no transform). */
 const inCanvasSpace = (layer: Layer) => layer.kind === "group" || layer.kind === "paint";
 
@@ -454,11 +457,12 @@ export class Renderer {
           const t = this.createWorkTexture(width, height, label, false);
           return { texture: t.texture, view: t.level0 };
         },
-        composite: (encoder, sourceId, t, opacity, below, dst) => {
+        composite: (encoder, sourceId, t, frame, opacity, below, dst) => {
           const s = this.sources.get(sourceId);
           if (!s) return false;
           const rendered = { view: s.srgb, width: s.width, height: s.height, levels: s.texture.mipLevelCount };
-          this.compositePass(encoder, t, opacity, "normal", rendered, below, dst);
+          const place = frame ? compose(layerToCanvas(t, s.width, s.height), frame) : t;
+          this.compositePass(encoder, place, opacity, "normal", rendered, below, dst);
           return true;
         },
         pending: (buffer) => this.pendingBuffers.push(buffer),
@@ -1044,8 +1048,10 @@ export class Renderer {
   }
 
   /**
-   * A layer's mask, drawn (cached like paint layers, under "mask:<id>"), or null
-   * if it has none or it's switched off. A mask with no ops costs no texture.
+   * A layer's mask, drawn in canvas pixels (cached like paint layers, under
+   * "mask:<id>"), or null if it has none or it's switched off. A mask with no ops
+   * costs no texture. An image or text layer's mask is in the layer's own space
+   * (linked), so it's drawn through the layer's placement and redrawn when that changes.
    */
   private renderMask(encoder: GPUCommandEncoder, layer: Layer): MaskInput | null {
     const key = `mask:${layer.id}`;
@@ -1055,7 +1061,7 @@ export class Renderer {
     }
     const mask = activeMask(layer);
     if (!mask) return null; // kept, so switching it back on is instant
-    const view = this.paint.render(encoder, key, mask.ops, this.epoch);
+    const view = this.paint.render(encoder, key, mask.ops, this.epoch, maskFrame(layer) ?? IDENTITY);
     return { view, base: mask.base === "hide" ? 0 : 1, inverted: !!mask.inverted };
   }
 
@@ -1188,10 +1194,13 @@ export class Renderer {
     return layer.kind === "text" ? onPixelGrid(layer.transform, rendered.width, rendered.height) : layer.transform;
   }
 
-  /** Composite `rendered`, placed by `t` and masked by `mask` (canvas space), over `below` into `dst`. */
+  /**
+   * Composite `rendered`, placed by `place` (a transform, or any affine from its
+   * pixels to the canvas) and masked by `mask` (canvas space), over `below` into `dst`.
+   */
   private compositePass(
     encoder: GPUCommandEncoder,
-    t: Transform,
+    place: Transform | Affine,
     opacity: number,
     blend: string,
     rendered: Rendered,
@@ -1200,12 +1209,19 @@ export class Renderer {
     mask: MaskInput | null = null,
   ) {
     const canvas = this.scene.canvas!;
-    const m = canvasToLayer(t, rendered.width, rendered.height);
-    const exact = isExact(t, rendered.width, rendered.height);
+    let m: Affine, exact: boolean, edge: number;
+    if (isAffine(place)) {
+      m = invert(place);
+      const [a, b, c, d, e, f] = place;
+      exact = a === 1 && b === 0 && c === 0 && d === 1 && Number.isInteger(e) && Number.isInteger(f);
+      edge = stretch(place).min;
+    } else {
+      m = canvasToLayer(place, rendered.width, rendered.height);
+      exact = isExact(place, rendered.width, rendered.height);
+      edge = Math.min(Math.abs(place.scaleX), Math.abs(place.scaleY));
+    }
     // Minifying: read the mip level that matches the shrink.
-    const shrink = 1 / Math.min(Math.abs(t.scaleX), Math.abs(t.scaleY));
-    const lod = Math.min(Math.max(0, Math.log2(shrink)), rendered.levels - 1);
-    const edge = Math.min(Math.abs(t.scaleX), Math.abs(t.scaleY));
+    const lod = Math.min(Math.max(0, Math.log2(1 / edge)), rendered.levels - 1);
     // Each composite in one submission needs its own uniform buffer.
     const buffer = this.device.createBuffer({ size: 16 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(

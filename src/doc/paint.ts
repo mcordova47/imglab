@@ -1,4 +1,5 @@
 import type { Document } from "./document";
+import { apply, compose, IDENTITY, type Affine } from "./geometry";
 import {
   findLayer,
   newUid,
@@ -12,6 +13,7 @@ import {
   type Transform,
 } from "./layers";
 import { regionBounds } from "./region";
+import { invert, invertible, maskFrame } from "./transform";
 
 /**
  * Paint as data: the operations that make a paint layer's pixels or a layer
@@ -19,9 +21,17 @@ import { regionBounds } from "./region";
  * like everything else; the renderer turns a list of them into a canvas-size
  * texture (src/render/paint.ts), redrawing only the last op while it changes.
  *
- * Everything is in canvas pixels. Colours are sRGB hex. On a mask, colours are
- * read as grey levels (white reveals, black hides) and `erase` goes back to the
- * mask's starting state.
+ * Coordinates are in the space of the list the op is in: canvas pixels for a paint
+ * layer and for the mask of a group or paint layer, and the layer's own space
+ * (`layerFrame` in transform.ts) for the mask of an image or text layer, so that
+ * mask moves, scales, rotates and flips with its layer (a "linked" mask). An op
+ * may carry `space`, an affine map from its own coordinates into the list's
+ * space: tools draw in canvas pixels, and `appendPaintOp` stores what they draw
+ * with the inverse of the layer's placement at that moment, which is exact for
+ * every kind of op (a round brush on a squashed layer squashes with it).
+ *
+ * Colours are sRGB hex. On a mask, colours are read as grey levels (white
+ * reveals, black hides) and `erase` goes back to the mask's starting state.
  *
  * New op types: add a variant to `PaintOp` here and a case to the renderer's
  * `drawOp` (src/render/paint.ts). New fill regions: a `FillRegion` variant and a
@@ -36,9 +46,17 @@ export type PaintMode = "paint" | "erase";
  * strength first and then applied at `opacity`, so stamps overlapping within one
  * stroke don't build up past it.
  */
-export interface StrokeOp {
-  type: "stroke";
+interface OpBase {
   id: string;
+  /**
+   * Maps the op's coordinates into the space of its list (see above); absent
+   * means they're in it already. Sizes (a stroke's diameter) map with it.
+   */
+  space?: Affine;
+}
+
+export interface StrokeOp extends OpBase {
+  type: "stroke";
   mode: PaintMode;
   color: string;
   /** Brush diameter in canvas px. */
@@ -82,9 +100,8 @@ export type RegionStep = { op: "add" | "subtract"; shape: ShapeRegion } | { op: 
 export type FillRegion = ShapeRegion | { kind: "combined"; steps: readonly RegionStep[] };
 
 /** Fill a region with a colour (or erase it). */
-export interface FillOp {
+export interface FillOp extends OpBase {
   type: "fill";
-  id: string;
   mode: PaintMode;
   color: string;
   opacity: number;
@@ -96,9 +113,8 @@ export interface FillOp {
  * a placement: imported pixels such as a subject cutout's mask, or a rasterized
  * result. Drawn source-over at `opacity`; on a mask its grey levels are the mask.
  */
-export interface RasterOp {
+export interface RasterOp extends OpBase {
   type: "raster";
-  id: string;
   source: ImageRef;
   /** Where the source's centre goes, as an image layer's transform. */
   transform: Transform;
@@ -165,6 +181,8 @@ export function emptyMask(base: MaskBase = "reveal"): LayerMask {
 /**
  * What a list of paint ops draws into: a paint layer's pixels, or a layer's mask.
  * Tools keep one of these as their target and edit through the functions below.
+ * `appendPaintOp` and `replacePaintOp` take ops in canvas pixels, as tools draw
+ * them, and store them in the target's space.
  */
 export interface PaintTarget {
   layerId: string;
@@ -191,20 +209,54 @@ function editOps(doc: Document, target: PaintTarget, fn: (ops: readonly PaintOp[
   return { ...doc, root };
 }
 
-/** Add an op on top (e.g. a stroke starting). */
+/**
+ * The affine from canvas pixels into the space of `target`'s ops (identity for
+ * canvas-space lists), or null if the layer is collapsed to nothing.
+ */
+export function targetSpace(doc: Document, target: PaintTarget): Affine | null {
+  const layer = target.mask ? findLayer(doc.root, target.layerId) : null;
+  const frame = layer && maskFrame(layer);
+  if (!frame) return IDENTITY;
+  return invertible(frame) ? invert(frame) : null;
+}
+
+const sameAffine = (a: Affine, b: Affine) => a.every((v, i) => v === b[i]);
+
+/** `op` with its coordinates mapped by `m` as well (into another space). */
+export function inSpace<T extends PaintOp>(op: T, m: Affine): T {
+  if (sameAffine(m, IDENTITY)) return op;
+  // (+ 0 turns −0 into 0, so a saved and reopened document is equal to the original.)
+  const space = (op.space ? compose(op.space, m) : m).map((v) => v + 0) as unknown as Affine;
+  if (sameAffine(space, IDENTITY)) {
+    const { space: _drop, ...rest } = op;
+    return rest as T;
+  }
+  return { ...op, space };
+}
+
+/** An op in canvas pixels, as it's stored in `target` (see `targetSpace`). Null if it can't go there. */
+function toTarget<T extends PaintOp>(doc: Document, target: PaintTarget, op: T): T | null {
+  const m = targetSpace(doc, target);
+  return m && inSpace(op, m);
+}
+
+/** Add an op on top (e.g. a stroke starting), given in canvas pixels. */
 export function appendPaintOp(doc: Document, target: PaintTarget, op: PaintOp): Document {
-  return editOps(doc, target, (ops) => [...ops, op]);
+  const stored = toTarget(doc, target, op);
+  return stored ? editOps(doc, target, (ops) => [...ops, stored]) : doc;
 }
 
 /**
- * Replace the op with `op.id` (e.g. the stroke being drawn, with one more point).
- * Replacing the last op is what the renderer redraws cheaply.
+ * Replace the op with `op.id` (e.g. the stroke being drawn, with one more point),
+ * given in canvas pixels. Replacing the last op is what the renderer redraws cheaply.
  */
 export function replacePaintOp(doc: Document, target: PaintTarget, op: PaintOp): Document {
+  const stored = toTarget(doc, target, op);
+  if (!stored) return doc;
   return editOps(doc, target, (ops) => {
     const i = ops.findIndex((o) => o.id === op.id);
-    if (i < 0 || ops[i] === op) return ops;
-    return [...ops.slice(0, i), op, ...ops.slice(i + 1)];
+    if (i < 0 || ops[i] === stored) return ops;
+    return [...ops.slice(0, i), stored, ...ops.slice(i + 1)];
   });
 }
 
@@ -212,7 +264,11 @@ export function removePaintOp(doc: Document, target: PaintTarget, id: string): D
   return editOps(doc, target, (ops) => (ops.some((o) => o.id === id) ? ops.filter((o) => o.id !== id) : ops));
 }
 
-/** Replace all of the target's ops (e.g. "clear", or a rasterize that collapses them into one raster op). */
+/**
+ * Replace all of the target's ops (e.g. "clear", or a rasterize that collapses
+ * them into one raster op). Unlike appending, `ops` are taken as stored: in the
+ * target's space.
+ */
 export function setPaintOps(doc: Document, target: PaintTarget, ops: readonly PaintOp[]): Document {
   return editOps(doc, target, (old) => (old === ops ? old : ops));
 }
@@ -254,6 +310,39 @@ export function setMaskInverted(doc: Document, layerId: string, inverted: boolea
     const { inverted: _drop, ...rest } = m;
     return rest;
   });
+}
+
+/**
+ * A mask whose layer's frame (see `maskFrame`) changes from `from` to `to`, with
+ * its ops re-expressed so they land where `canvasMap` (canvas → canvas; default:
+ * where they were) puts them. Exact for every op, since only their `space` changes.
+ * Text uses it: an edit that keeps the text's anchor keeps the mask where it is,
+ * and scaling with the move tool (which changes the font size) scales it too.
+ */
+export function remapMask(mask: LayerMask, from: Affine, to: Affine, canvasMap: Affine = IDENTITY): LayerMask {
+  if (!invertible(to)) return mask;
+  const m = compose(compose(from, canvasMap), invert(to));
+  const ops = mask.ops.map((op) => inSpace(op, m));
+  return ops.every((op, i) => op === mask.ops[i]) ? mask : { ...mask, ops };
+}
+
+/**
+ * Masks of image and text layers saved before masks were linked (project format 1)
+ * were in canvas pixels; this puts their ops into the layer's space, unchanged on
+ * the canvas. Returns `root` itself if there was nothing to convert.
+ */
+export function linkCanvasMasks(root: GroupLayer): GroupLayer {
+  const visit = (l: Layer): Layer => {
+    if (l.kind === "group") {
+      const children = l.children.map(visit);
+      return children.every((c, i) => c === l.children[i]) ? l : { ...l, children };
+    }
+    const frame = l.mask && maskFrame(l);
+    if (!frame || !invertible(frame)) return l;
+    const back = invert(frame);
+    return { ...l, mask: { ...l.mask!, ops: l.mask!.ops.map((op) => inSpace(op, back)) } };
+  };
+  return visit(root) as GroupLayer;
 }
 
 /**
@@ -319,15 +408,29 @@ export function strokeStamps(op: StrokeOp): Float32Array<ArrayBuffer> {
   return new Float32Array(out);
 }
 
-/** The canvas rectangle an op can touch (clipped to the canvas), or null if none. */
+/**
+ * True for a region with no edge of its own to bound it (everything, or anything
+ * after an invert): it covers the whole canvas, in whatever space it's drawn.
+ */
+const unbounded = (r: FillRegion): boolean =>
+  r.kind === "all" || (r.kind === "combined" && r.steps.some((s) => s.op === "invert" || s.shape.kind === "all"));
+
+/**
+ * The canvas rectangle an op can touch (clipped to the canvas), or null if none.
+ * `frame` maps the space of the op's list to canvas pixels (a linked mask's layer
+ * frame; identity for canvas-space lists).
+ */
 export function paintOpBounds(
   op: PaintOp,
   canvas: { width: number; height: number },
+  frame: Affine = IDENTITY,
 ): { x: number; y: number; width: number; height: number } | null {
   let x0: number, y0: number, x1: number, y1: number;
+  /** Margin in canvas px around the shape, for antialiasing. */
+  let pad: number;
   if (op.type === "stroke") {
     if (!op.points.length) return null;
-    const r = op.size / 2 + 2;
+    const r = op.size / 2;
     x0 = y0 = Infinity;
     x1 = y1 = -Infinity;
     for (let i = 0; i < op.points.length; i += 2) {
@@ -336,13 +439,24 @@ export function paintOpBounds(
       y0 = Math.min(y0, op.points[i + 1] - r);
       y1 = Math.max(y1, op.points[i + 1] + r);
     }
-  } else if (op.type === "fill") {
+    pad = 2;
+  } else if (op.type === "fill" && !unbounded(op.region)) {
     const b = regionBounds(op.region, canvas);
     if (!b) return null;
-    [x0, y0, x1, y1] = [b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1];
+    [x0, y0, x1, y1] = [b.x0, b.y0, b.x1, b.y1];
+    pad = 1;
   } else {
     [x0, y0, x1, y1] = [0, 0, canvas.width, canvas.height];
+    pad = 0;
   }
+  const m = op.space ? compose(op.space, frame) : frame;
+  if (pad && !sameAffine(m, IDENTITY)) {
+    const pts = [apply(m, { x: x0, y: y0 }), apply(m, { x: x1, y: y0 }), apply(m, { x: x1, y: y1 }), apply(m, { x: x0, y: y1 })];
+    [x0, x1] = [Math.min(...pts.map((p) => p.x)), Math.max(...pts.map((p) => p.x))];
+    [y0, y1] = [Math.min(...pts.map((p) => p.y)), Math.max(...pts.map((p) => p.y))];
+    if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  }
+  [x0, y0, x1, y1] = [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
   const ix0 = Math.max(0, Math.floor(x0));
   const iy0 = Math.max(0, Math.floor(y0));
   const ix1 = Math.min(canvas.width, Math.ceil(x1));

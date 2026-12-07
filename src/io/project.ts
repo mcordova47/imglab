@@ -2,7 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import type { SourceFile } from "../app/sources";
 import { allLayers, reserveUids, withDefaultOps, type Document, type ImageRef } from "../doc/document";
 import { normalizeEffects } from "../doc/effects";
-import { normalizePaint, paintSources } from "../doc/paint";
+import { linkCanvasMasks, normalizePaint, paintSources } from "../doc/paint";
 import { mimeForPath } from "./files";
 
 /**
@@ -25,9 +25,14 @@ import { mimeForPath } from "./files";
  * older documents have neither and load as they are.
  *
  * When the format changes, bump PROJECT_VERSION and teach `migrate` the old version.
+ *
+ * Versions:
+ *   1  the first.
+ *   2  masks of image and text layers are linked: their paint ops are in the
+ *      layer's own space, not canvas pixels (see src/doc/paint.ts).
  */
 export const PROJECT_FORMAT = "imglab";
-export const PROJECT_VERSION = 1;
+export const PROJECT_VERSION = 2;
 
 const DOCUMENT_ENTRY = "document.json";
 const SOURCES_DIR = "sources/";
@@ -148,8 +153,8 @@ function embeddedFonts(json: unknown, entries: Record<string, Uint8Array>): Embe
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
- * Check a parsed document.json and bring it up to the current version. Only
- * version 1 exists so far; later versions add a step per old version here.
+ * Check a parsed document.json and bring it up to the current version (see
+ * PROJECT_VERSION for what each changed).
  */
 export function migrate(json: unknown): Document {
   if (!isObject(json) || json.format !== PROJECT_FORMAT) throw new Error("Not an imglab project.");
@@ -160,7 +165,6 @@ export function migrate(json: unknown): Document {
   if (version > PROJECT_VERSION) {
     throw new Error(`This project was saved by a newer imglab (format ${version}). Update imglab to open it.`);
   }
-  // Future: if (version === 1) json = v1ToV2(json); …
   const doc = json.document;
   if (
     !isObject(doc) ||
@@ -177,5 +181,8 @@ export function migrate(json: unknown): Document {
   // Adjustments added since the project was saved are added at their defaults.
   const loaded = doc as unknown as Document;
   reserveUids(loaded);
-  return { ...loaded, root: withDefaultOps(normalizePaint(normalizeEffects(loaded.root))) };
+  let root = normalizePaint(normalizeEffects(loaded.root));
+  // Version 1 kept every mask in canvas pixels: link image and text layers' masks.
+  if (version < 2) root = linkCanvasMasks(root);
+  return { ...loaded, root: withDefaultOps(root) };
 }

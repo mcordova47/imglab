@@ -1,5 +1,5 @@
 import { setTextProps, type Document } from "../doc/document";
-import type { Point } from "../doc/geometry";
+import type { Affine, Point } from "../doc/geometry";
 import {
   allLayers,
   findLayer,
@@ -304,6 +304,8 @@ provideTextSize(textRasterSize);
  * drawn afresh and stays sharp. Text always scales proportionally: corners keep
  * the opposite corner fixed, edges keep the opposite edge fixed and grow about the
  * centre line. `start` is the layer when the drag began.
+ *
+ * Its mask scales with it, by the same factor about the same fixed point.
  */
 export function scaleTextLayer(doc: Document, start: TextLayer, handle: ScaleHandle, p: Point): Document {
   const before = layoutText(start);
@@ -318,7 +320,9 @@ export function scaleTextLayer(doc: Document, start: TextLayer, handle: ScaleHan
   const fixed = handlePoint(t, before.width, before.height, opposite);
   const offset = handlePoint({ ...t, x: 0, y: 0 }, after.width, after.height, opposite);
   const next = snap({ ...t, x: fixed.x - offset.x, y: fixed.y - offset.y }, after);
-  return setTextProps(doc, start.id, { fontSize }, next);
+  const s = fontSize / start.fontSize;
+  const maskMap: Affine = [s, 0, 0, s, fixed.x * (1 - s), fixed.y * (1 - s)];
+  return setTextProps(doc, start.id, { fontSize }, next, { from: start, map: maskMap });
 }
 
 /**
@@ -329,7 +333,14 @@ export function scaleTextLayer(doc: Document, start: TextLayer, handle: ScaleHan
 export function scaleTextLayerBy(doc: Document, start: TextLayer, k: number, centre: Point): Document {
   const fontSize = Math.max(1, Math.round(start.fontSize * k * 10) / 10);
   const after = layoutText({ ...start, fontSize });
-  return setTextProps(doc, start.id, { fontSize }, snap({ ...start.transform, x: centre.x, y: centre.y }, after));
+  // The mask scales with the text about its centre, and goes where the centre goes.
+  const s = fontSize / start.fontSize;
+  const { x, y } = start.transform;
+  const maskMap: Affine = [s, 0, 0, s, centre.x - s * x, centre.y - s * y];
+  return setTextProps(doc, start.id, { fontSize }, snap({ ...start.transform, x: centre.x, y: centre.y }, after), {
+    from: start,
+    map: maskMap,
+  });
 }
 
 // ── Placement ────────────────────────────────────────────────────────────────

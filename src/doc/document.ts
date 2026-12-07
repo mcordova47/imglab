@@ -5,6 +5,7 @@ import {
   rotateGeometry,
   sameGeometry,
   straightenGeometry,
+  type Affine,
   type Geometry,
   type Rect,
 } from "./geometry";
@@ -25,11 +26,13 @@ import {
   type GroupLayer,
   type ImageRef,
   type Layer,
+  type TextLayer,
   type TextStyle,
   TEXT_STYLE_KEYS,
 } from "./layers";
 import { allLayers, newUid, type Transform } from "./layers";
-import { hasTransform } from "./transform";
+import { remapMask } from "./paint";
+import { hasTransform, layerFrame } from "./transform";
 
 export * from "./layers";
 
@@ -119,8 +122,18 @@ export function setLayerProps(doc: Document, id: string, props: LayerProps): Doc
  * Change a text layer's style, and optionally its placement in the same edit (so
  * the text can stay anchored while its raster changes size; see
  * src/app/textRaster.ts). Returns `doc` unchanged if nothing differs.
+ *
+ * The layer's mask stays where it is on the canvas: the new placement only keeps
+ * the text anchored, it doesn't move the layer. `maskMap` (canvas → canvas) moves
+ * the mask instead, e.g. scaling it with the text (see `scaleTextLayer`).
  */
-export function setTextProps(doc: Document, id: string, props: Partial<TextStyle>, transform?: Transform): Document {
+export function setTextProps(
+  doc: Document,
+  id: string,
+  props: Partial<TextStyle>,
+  transform?: Transform,
+  maskMap?: { from: TextLayer; map: Affine },
+): Document {
   const layer = findLayer(doc.root, id);
   if (layer?.kind !== "text") return doc;
   const styleChanged = TEXT_STYLE_KEYS.some(
@@ -128,9 +141,15 @@ export function setTextProps(doc: Document, id: string, props: Partial<TextStyle
   );
   const moved = !!transform && JSON.stringify(transform) !== JSON.stringify(layer.transform);
   if (!styleChanged && !moved) return doc;
+  // From `maskMap.from` (the layer as a drag started), so a drag doesn't compound rounding.
+  const source = maskMap?.from.mask ? maskMap.from : layer;
+  const mask =
+    source.mask && (moved || maskMap)
+      ? remapMask(source.mask, layerFrame(source.transform), layerFrame(transform ?? layer.transform), maskMap?.map)
+      : layer.mask;
   return withRoot(
     doc,
-    updateLayer(doc.root, id, (l) => ({ ...l, ...props, ...(moved ? { transform } : {}) }) as Layer),
+    updateLayer(doc.root, id, (l) => ({ ...l, ...props, ...(moved ? { transform } : {}), ...(mask ? { mask } : {}) }) as Layer),
   );
 }
 
