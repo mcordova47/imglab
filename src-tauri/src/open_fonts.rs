@@ -104,7 +104,21 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
+/// During automated test runs (see `test_config` in lib.rs), each run gets its own
+/// temporary folders. Parallel runs, one per worktree, then can't delete or
+/// overwrite each other's downloaded fonts, and tests never touch the user's real
+/// downloads.
+fn test_root() -> Option<PathBuf> {
+    let testing = ["IMGLAB_SELFTEST_IN", "IMGLAB_TEST"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    testing.then(|| std::env::temp_dir().join(format!("imglab-test-{}", std::process::id())))
+}
+
 fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(root) = test_root() {
+        return Ok(root.join("open-fonts"));
+    }
     Ok(app
         .path()
         .app_cache_dir()
@@ -114,6 +128,9 @@ fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// `<app data>/fonts`, where downloaded fonts live.
 fn fonts_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(root) = test_root() {
+        return Ok(root.join("fonts"));
+    }
     Ok(app
         .path()
         .app_data_dir()
@@ -126,7 +143,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp");
+    // Unique per process, so two app instances writing the same cache file can't interleave.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
