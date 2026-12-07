@@ -1140,6 +1140,17 @@ button.fx-disclosure {
   width: 14px;
 }
 
+.fx-gradient-opacity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0 2px;
+}
+
+.fx-controls .fx-gradient-opacity .fx-number input {
+  width: 44px;
+}
+
 .fx-angle {
   grid-template-columns: 1fr auto auto;
   column-gap: 8px;

@@ -1,5 +1,6 @@
 import { getOp, opRegistry } from "../ops/registry";
 import type { ParamValue } from "../ops/types";
+import type { EffectParamValue } from "../effects/types";
 
 /**
  * The layer tree. Every node — image or group — has the same few properties:
@@ -56,8 +57,8 @@ export interface Effect {
   enabled: boolean;
   opacity: number;
   blend: BlendMode;
-  /** Numbers, or colours as sRGB hex strings. */
-  params: Readonly<Record<string, number | string>>;
+  /** Numbers, strings (colours as sRGB hex), or gradient stops. */
+  params: Readonly<Record<string, EffectParamValue>>;
 }
 
 interface LayerBase {
