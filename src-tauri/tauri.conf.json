@@ -43,7 +43,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYwRTIwNjAwN0IwREEwN0QKUldSOW9BMTdBQWJpWUpZTTNwdmFWamw5UFpSalArSG1RSlNodUFKNllXOEJ0bDlJK2dlNDdhZ0cK",
       "requireSignedVersion": true,
       "endpoints": ["https://github.com/mcordova47/imglab/releases/latest/download/latest.json"]
     }
