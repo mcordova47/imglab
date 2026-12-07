@@ -20,6 +20,7 @@
  *   to_srgb(c: vec3f) / to_linear(c)  convert between linear and sRGB-encoded
  *   luma(c: vec3f) -> f32             Rec. 709 luminance of a linear color
  *   p_<key>() -> f32                  current value of each numeric param
+ *   p_<key>() -> vec3f                each colour param, as linear-light RGB
  *   curve(c: vec3f) -> vec3f          the op's curve param (per-channel, then master),
  *                                     on values in 0..1; identity if it has none
  *
@@ -54,8 +55,19 @@ export interface CurveParamDef {
   default: CurvesValue;
 }
 
-export type ParamDef = NumberParamDef | CurveParamDef;
-export type ParamValue = number | CurvesValue;
+/**
+ * A colour, shown as a swatch (with an eyedropper). Stored as sRGB hex ("#rrggbb");
+ * the shader gets it as linear-light RGB from `p_<key>()`, taking three uniform floats.
+ */
+export interface ColorParamDef {
+  kind: "color";
+  key: string;
+  label: string;
+  default: string;
+}
+
+export type ParamDef = NumberParamDef | CurveParamDef | ColorParamDef;
+export type ParamValue = number | CurvesValue | string;
 
 /** Value equality for param values (curves are compared point by point). */
 export function paramEquals(a: ParamValue, b: ParamValue): boolean {
@@ -73,10 +85,53 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 export const isCurveParam = (p: ParamDef): p is CurveParamDef => p.kind === "curve";
+export const isColorParam = (p: ParamDef): p is ColorParamDef => p.kind === "color";
+export const isNumberParam = (p: ParamDef): p is NumberParamDef => p.kind === undefined || p.kind === "number";
 
-/** The numeric params, in uniform-slot order. */
-export const numberParams = (def: OpDef): NumberParamDef[] =>
-  def.params.filter((p): p is NumberParamDef => !isCurveParam(p));
+/** The numeric params, in declaration order. */
+export const numberParams = (def: OpDef): NumberParamDef[] => def.params.filter(isNumberParam);
+
+/** Where a numeric or colour param sits in the op's uniform block, in floats. */
+export interface UniformSlot {
+  param: NumberParamDef | ColorParamDef;
+  offset: number;
+  /** 1 for a number, 3 for a colour. */
+  size: number;
+}
+
+/** The uniform layout: numeric and colour params in declaration order, packed as floats. */
+export function uniformSlots(def: OpDef): UniformSlot[] {
+  let offset = 0;
+  const slots: UniformSlot[] = [];
+  for (const p of def.params) {
+    if (isCurveParam(p)) continue;
+    const size = isColorParam(p) ? 3 : 1;
+    slots.push({ param: p, offset, size });
+    offset += size;
+  }
+  return slots;
+}
+
+/** "#rrggbb" (sRGB) → linear-light RGB, 0..1. Anything else reads as black. */
+export function hexToLinear(hex: string): [number, number, number] {
+  const n = /^#?[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.replace("#", ""), 16) : 0;
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return [lin((n >> 16) & 255), lin((n >> 8) & 255), lin(n & 255)];
+}
+
+/** The op's uniform values (MAX_PARAMS floats): numbers as they are, colours as linear RGB. */
+export function packParams(def: OpDef, params: Readonly<Record<string, ParamValue>>): Float32Array<ArrayBuffer> {
+  const values = new Float32Array(MAX_PARAMS);
+  for (const { param, offset } of uniformSlots(def)) {
+    const v = params[param.key];
+    if (isColorParam(param)) values.set(hexToLinear(typeof v === "string" ? v : param.default), offset);
+    else values[offset] = typeof v === "number" ? v : param.default;
+  }
+  return values;
+}
 
 export interface OpPass {
   wgsl: string;
@@ -105,12 +160,13 @@ export interface OpDef {
   tests?: Record<string, Record<string, ParamValue>>;
 }
 
-/** Up to 16 numeric params per op (they're packed into one 64-byte uniform). */
+/** Up to 16 uniform floats per op (one 64-byte uniform): a number takes one, a colour three. */
 export const MAX_PARAMS = 16;
 
 export function defineOp(def: OpDef): OpDef {
-  if (numberParams(def).length > MAX_PARAMS) {
-    throw new Error(`op ${def.id}: at most ${MAX_PARAMS} numeric params`);
+  const used = uniformSlots(def).reduce((n, s) => n + s.size, 0);
+  if (used > MAX_PARAMS) {
+    throw new Error(`op ${def.id}: at most ${MAX_PARAMS} uniform floats (a number takes 1, a colour 3)`);
   }
   if ((def.wgsl === undefined) === (def.passes === undefined) || def.passes?.length === 0) {
     throw new Error(`op ${def.id}: give either \`wgsl\` or a non-empty \`passes\``);

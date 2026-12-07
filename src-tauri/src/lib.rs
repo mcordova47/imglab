@@ -1,6 +1,7 @@
 //! Native side of imglab: file I/O, image encoding, and anything macOS-specific.
 //! The webview does all pixel processing on the GPU; Rust only moves bytes.
 
+mod cutout;
 mod fonts;
 mod open_fonts;
 mod updates;
@@ -294,6 +295,7 @@ pub fn run() {
             log,
             test_config,
             golden_compare,
+            cutout::subject_mask,
             fonts::font_families,
             open_fonts::open_font_catalog,
             open_fonts::open_font_preview,

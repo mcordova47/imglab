@@ -218,6 +218,7 @@ const DEFAULT_OPS = [
   "blur",
   "threshold",
   "invert",
+  "color-to-alpha",
 ].filter((id) => opRegistry.has(id));
 
 export const defaultOps = (): OpInstance[] => DEFAULT_OPS.map(createOpInstance);

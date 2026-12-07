@@ -1,4 +1,5 @@
 import { checkBlend } from "./blendCheck";
+import { colorToAlphaCases } from "./colorToAlphaCases";
 import { compositeCases } from "./compositeCases";
 import { effectCases } from "./effectCases";
 import { inkCases } from "./inkCases";
@@ -12,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createOpInstance, type OpInstance } from "../doc/document";
 import { log } from "../io/files";
 import { opRegistry } from "../ops/registry";
-import { isCurveParam, type ParamValue } from "../ops/types";
+import { isNumberParam, type ParamValue } from "../ops/types";
 import type { Renderer, RGBAImage } from "../render/Renderer";
 import { fixtureBitmap } from "./fixture";
 import { cropOutput, identityOutput, type Geometry } from "../doc/geometry";
@@ -36,7 +37,7 @@ function cases(): Case[] {
       out.push({ name: `${def.id}-${label}`, ops: [{ ...op, params: { ...op.params, ...params } }] });
     };
     for (const p of def.params) {
-      if (isCurveParam(p)) continue; // curves are covered by the op's own `tests`
+      if (!isNumberParam(p)) continue; // curves and colours are covered by the op's own `tests`
       make(`${p.key}-min`, { [p.key]: p.min });
       make(`${p.key}-max`, { [p.key]: p.max });
     }
@@ -107,6 +108,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...paintCases(renderer, { id: "test", name: "fixture", width, height }),
     ...brushCases(renderer, { id: "test", name: "fixture", width, height }),
     ...inkCases(renderer),
+    ...colorToAlphaCases(renderer),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
@@ -141,7 +143,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
         log(`golden: ${c.name}: overlapping stamps stay at 50% (within ${worst}/255 of 64)`);
       }
     }
-    // Cases can check their own result (e.g. clean black ink on white paper).
+    // Cases can check their own result (clean black ink on white paper; colour to alpha's paper gone and ink intact).
     const problem = c.check?.(image);
     if (problem) {
       failed++;

@@ -1,4 +1,4 @@
-import { numberParams, type OpDef } from "../ops/types";
+import { isColorParam, uniformSlots, type OpDef } from "../ops/types";
 import { blendFnWgsl } from "./blendModes";
 
 export const COLOR_FNS = /* wgsl */ `
@@ -52,10 +52,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** One pass's full shader: prelude, numeric param accessors, the pass's `apply`, main. */
+/** One float of the param block. */
+const slot = (i: number) => `P[${i >> 2}][${i & 3}]`;
+
+/** One pass's full shader: prelude, param accessors, the pass's `apply`, main. */
 export function opShader(def: OpDef, wgsl: string = def.wgsl!): string {
-  const accessors = numberParams(def)
-    .map((p, i) => `fn p_${p.key}() -> f32 { return P[${i >> 2}][${i & 3}]; }`)
+  const accessors = uniformSlots(def)
+    .map(({ param: p, offset: i }) =>
+      isColorParam(p)
+        ? `fn p_${p.key}() -> vec3f { return vec3f(${slot(i)}, ${slot(i + 1)}, ${slot(i + 2)}); }`
+        : `fn p_${p.key}() -> f32 { return ${slot(i)}; }`,
+    )
     .join("\n");
   return `${OP_PRELUDE}\n${accessors}\n${wgsl}\n${OP_MAIN}`;
 }

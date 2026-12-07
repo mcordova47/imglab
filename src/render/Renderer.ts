@@ -16,7 +16,7 @@ import { findEffect } from "../effects/registry";
 import { placementOf, type AlphaFill, type EffectDef, type GradientFill, type Placement, type ShapeSpec } from "../effects/types";
 import { getOp, opRegistry } from "../ops/registry";
 import { bakeLut, IDENTITY_CURVES, LUT_SIZE, type CurvesValue } from "../ops/spline";
-import { isCurveParam, MAX_PARAMS, numberParams, opPasses, paramEquals } from "../ops/types";
+import { isCurveParam, MAX_PARAMS, opPasses, packParams, paramEquals } from "../ops/types";
 import { blendModeIndex } from "./blendModes";
 import { DistanceFields } from "./distanceField";
 import { Histograms } from "./histogram";
@@ -544,7 +544,10 @@ export class Renderer {
       viewFormats: ["rgba8unorm-srgb"],
       mipLevelCount,
       usage:
-        GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.RENDER_ATTACHMENT,
     });
     if (bitmap instanceof ImageData) {
       this.device.queue.writeTexture({ texture }, bitmap.data, { bytesPerRow: width * 4 }, [width, height]);
@@ -567,6 +570,28 @@ export class Renderer {
     });
     this.chainDirty = true;
     this.schedule();
+  }
+
+  /**
+   * A source's pixels as uploaded: sRGB 8-bit RGBA, straight alpha. For work on
+   * the decoded pixels of a source without a file (a subject cutout, say).
+   */
+  async readSource(id: string): Promise<RGBAImage> {
+    const s = this.sources.get(id);
+    if (!s) throw new Error(`No source ${id}.`);
+    const { width, height } = s;
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const buffer = this.device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: s.texture }, { buffer, bytesPerRow }, [width, height]);
+    this.device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const mapped = new Uint8Array(buffer.getMappedRange());
+    const data = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) data.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
+    buffer.unmap();
+    buffer.destroy();
+    return { data, width, height };
   }
 
   /**
@@ -782,12 +807,7 @@ export class Renderer {
       });
       this.paramBuffers.set(op.uid, buffer);
     }
-    const values = new Float32Array(MAX_PARAMS);
-    numberParams(getOp(op.opId)).forEach((p, i) => {
-      const v = op.params[p.key];
-      values[i] = typeof v === "number" ? v : p.default;
-    });
-    this.device.queue.writeBuffer(buffer, 0, values);
+    this.device.queue.writeBuffer(buffer, 0, packParams(getOp(op.opId), op.params));
     return buffer;
   }
 
