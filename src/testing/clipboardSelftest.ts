@@ -19,7 +19,8 @@ import { getTool } from "../tools/registry";
  * outside the ellipse, in the same place), ⌘⇧C (the composite), ⌘X on a photo
  * (hidden through its mask, one undo step), layers ⌘C/⌘V in the same document,
  * a new one and with none open, and ⌘C in the text tool's textarea (left to the
- * field). The system pasteboard is written (its change count is checked) but
+ * field). The pasteboard is written (its change count is checked; in tests Rust
+ * swaps in a private, uniquely named pasteboard, so the user's is untouched) but
  * never read: the tests turn reading off, and ⌘V uses the app's clipboard
  * because the change count still matches its copy. Writes `<name>-clip.<ext>`.
  */
@@ -130,7 +131,7 @@ export async function clipboardSteps(renderer: Renderer, input: string, output: 
     for (let c = 0; c < 3; c++) colourErr = Math.max(colourErr, Math.abs(clip.image.data[i + c] - fromExport[i + c]));
   }
   const corner = clip.image.data[3];
-  log(`selftest: copied a ${r.width}×${r.height} ellipse in ${copyMs.toFixed(0)}ms (pasteboard write included); alpha off by ≤${alphaErr}, colour by ≤${colourErr}, corner alpha ${corner}; pasteboard change count ${countBefore} → ${clip.changeCount}`);
+  log(`selftest: copied a ${r.width}×${r.height} ellipse in ${copyMs.toFixed(0)}ms (pasteboard write included); alpha off by ≤${alphaErr}, colour by ≤${colourErr}, corner alpha ${corner}; test pasteboard change count ${countBefore} → ${clip.changeCount}`);
   if (alphaErr > 1 || colourErr > 1 || corner !== 0) return fail("the copy should be the photo's pixels with the ellipse as alpha");
 
   t0 = performance.now();

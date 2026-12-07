@@ -250,6 +250,7 @@ async fn golden_compare(request: ipc::Request<'_>) -> Result<GoldenResult, Strin
 
 #[tauri::command]
 fn quit(app: AppHandle, code: Option<i32>) {
+    clipboard::release_test_pasteboard();
     app.exit(code.unwrap_or(0));
 }
 

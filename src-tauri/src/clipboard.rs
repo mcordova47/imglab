@@ -10,8 +10,24 @@
 //! the pasteboard by itself). Image files (copied in Finder) come back as paths;
 //! image data (PNG, or TIFF and the like converted to PNG) as raw RGBA8.
 //! Reading the change count reads no contents.
+//!
+//! Automated test runs (IMGLAB_SELFTEST_IN or IMGLAB_TEST set) use a private,
+//! uniquely named pasteboard instead of the general one, so tests never replace
+//! what the user had copied.
 
 use tauri::ipc;
+
+/// True in automated test runs (the self-test or golden tests; see `test_config` in lib.rs).
+fn testing() -> bool {
+    let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
+    set("IMGLAB_SELFTEST_IN") || set("IMGLAB_TEST")
+}
+
+/// Free the test runs' private pasteboard (on quit).
+pub fn release_test_pasteboard() {
+    #[cfg(target_os = "macos")]
+    mac::release_test_pasteboard();
+}
 
 /// Our own pasteboard type: present when the pasteboard holds layers copied in imglab.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -100,8 +116,28 @@ mod mac {
             .is_some_and(|t| t.iter().any(|t| t.to_string() == IMGLAB_TYPE))
     }
 
+    /// The private pasteboard automated tests use, by name (made on first use).
+    static TEST_PASTEBOARD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    /// The pasteboard copy and paste use: the general one (the user's), except in
+    /// automated test runs, which get a private, uniquely named one, so running
+    /// the tests never replaces what the user had copied.
     pub fn general() -> Retained<NSPasteboard> {
-        NSPasteboard::generalPasteboard()
+        if !super::testing() {
+            return NSPasteboard::generalPasteboard();
+        }
+        let name = TEST_PASTEBOARD
+            .get_or_init(|| NSPasteboard::pasteboardWithUniqueName().name().to_string());
+        NSPasteboard::pasteboardWithName(&NSString::from_str(name))
+    }
+
+    /// Free the tests' private pasteboard, if one was made.
+    pub fn release_test_pasteboard() {
+        if let Some(name) = TEST_PASTEBOARD.get() {
+            let pb = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+            // Not in the bindings: frees the named pasteboard.
+            let _: () = unsafe { objc2::msg_send![&*pb, releaseGlobally] };
+        }
     }
 }
 
