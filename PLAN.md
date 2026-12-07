@@ -75,12 +75,18 @@ Output is usually a square cover (around 3000×3000). Input is usually iPhone ph
 - Exposure, white balance, shadows and highlights, blur, curves
 - Changed from the original plan: no add/reorder UI for adjustments, since every layer carries a fixed list. The eyedropper moved to the bike stage.
 
-### 🚲 Bike: "Monolith"
+### 🚲 Bike: "Monolith" (done 2026-12-07)
 - **Layers foundation (done):** a layer tree where every layer and group has its own adjustments, opacity, blend mode and visibility, and "Whole image" is the root group. Group and ungroup, drag to reorder, a new blank canvas (⌘N). This replaced Affinity-style adjustment layers. Groups give the same control with a simpler model (see the decision below).
-- Add an image as a layer; move, scale and rotate it; duplicate a layer (for the echo effect)
-- Text layers: font, size, tracking, color, gradient fill
-- The full set of blend modes, plus the eyedropper
-- Save and open projects (`.imglab`)
+- Drop or Place (⌘⇧O) images as layers. The move tool (V) moves, scales, rotates and flips any layer, text included. ⌘J duplicates (for the echo effect).
+- Text layers (T): any installed font (including ones the canvas can't load natively), exact tracking, line height, solid or gradient fill. Scaling changes the font size, so text stays sharp.
+- The full set of 25 blend modes, checked against the W3C formulas. Eyedropper (I) with a hover loupe, and a foreground colour.
+- Save and open projects (`.imglab`: a zip of the document and the original image bytes), with an unsaved-changes dot and prompts.
+- CI on every pull request: type-check, unit tests, rustfmt, clippy.
+
+### 🛵 Between stages: layout, type and effects
+- **Snapping:** while moving or scaling, a layer's edges and centres snap to the canvas's and to other layers', with guide lines. Rotation snaps gently to 0° and 90°. Hold ⌘ to skip snapping for a drag; a toolbar toggle turns it off.
+- **Open fonts:** browse open-licensed fonts (Google Fonts and the like) in the font picker, previewed in your own text, with live preview on the cover. A picked font is cached for imglab and embedded in projects that use it. Optionally install it for all apps.
+- **Layer effects:** drop shadow, outer and inner glow, inner shadow, outline and colour or gradient overlay, on any layer or group, not just text. They're computed in canvas space, so they extend past the layer and keep their angle when it rotates. Each has its own opacity and blend mode. No bevel: not needed. First the pipeline plus drop shadow, then the others in parallel.
 
 **Decision: groups instead of adjustment layers.** An adjustment layer that affects everything below it is the same as a group around those layers with the adjustment on the group. What we give up: in Photoshop each adjustment has its own opacity, blend mode and mask (per-adjustment opacity and blend can be added later; masks come with the motorbike stage), and changing scope is one drag rather than regrouping. Blend modes inside a group only blend with the group's other contents. A "pass-through" group option would fix that if it ever matters.
 
