@@ -1,6 +1,7 @@
 //! Native side of imglab: file I/O, image encoding, and anything macOS-specific.
 //! The webview does all pixel processing on the GPU; Rust only moves bytes.
 
+mod clipboard;
 mod cutout;
 mod fonts;
 mod open_fonts;
@@ -249,6 +250,7 @@ async fn golden_compare(request: ipc::Request<'_>) -> Result<GoldenResult, Strin
 
 #[tauri::command]
 fn quit(app: AppHandle, code: Option<i32>) {
+    clipboard::release_test_pasteboard();
     app.exit(code.unwrap_or(0));
 }
 
@@ -295,6 +297,10 @@ pub fn run() {
             log,
             test_config,
             golden_compare,
+            clipboard::clipboard_write,
+            clipboard::clipboard_change_count,
+            clipboard::clipboard_read_files,
+            clipboard::clipboard_read_image,
             cutout::subject_mask,
             fonts::font_families,
             open_fonts::open_font_catalog,

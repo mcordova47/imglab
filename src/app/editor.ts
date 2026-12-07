@@ -334,6 +334,20 @@ class Editor {
     return { id, name: file, width: image.width, height: image.height };
   }
 
+  /** Start a new document from pixels made in the app (a paste with nothing open). */
+  async openPixels(image: ImageData, name: string) {
+    const renderer = this.renderer.get();
+    if (!renderer) return;
+    renderer.clearSources();
+    sourceFiles.clear();
+    const source = await this.addPixels(image, name);
+    const doc = documentFromImage(source);
+    this.session++;
+    docStore.reset(doc);
+    markClean(doc, null);
+    this.select([doc.root.children[0].id]);
+  }
+
   async placeDialog() {
     const path = await pickImagePath();
     if (path) await this.placePaths([path]);
