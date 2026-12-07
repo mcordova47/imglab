@@ -114,6 +114,33 @@ canvas {
   text-align: center;
 }
 
+/* The canvas's startup error (no WebGPU, say): a few short paragraphs, kept narrow. */
+.empty.error {
+  white-space: pre-line;
+  padding: 40px max(40px, calc(50% - 260px));
+  color: var(--text);
+  line-height: 1.5;
+}
+
+/* "Update available, restart to install" at the toolbar's end (see UpdateNotice). */
+.update-notice {
+  color: var(--accent);
+  background: rgba(106, 168, 255, 0.12);
+  border-color: rgba(106, 168, 255, 0.45);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.update-notice:hover:not(:disabled) {
+  background: rgba(106, 168, 255, 0.2);
+}
+
+.update-notice:disabled {
+  opacity: 0.8;
+}
+
 .drop-hover {
   background: rgba(106, 168, 255, 0.12);
   outline: 2px dashed var(--accent);

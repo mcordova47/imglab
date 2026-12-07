@@ -7,6 +7,7 @@ import { useDocument } from "../doc/store";
 import { tools } from "../tools/registry";
 import { ForegroundSwatch } from "./ForegroundSwatch";
 import { SnapToggle } from "./SnapToggle";
+import { UpdateNotice } from "./UpdateNotice";
 
 /** A toolbar button for a registered command. Re-renders with the document, so `enabled` stays current. */
 function CommandButton({ id }: { id: string }) {
@@ -67,6 +68,7 @@ export function Toolbar() {
           <span className="meta zoom">{Math.round(view.zoom * window.devicePixelRatio * 100)}%</span>
         </>
       )}
+      <UpdateNotice />
     </header>
   );
 }

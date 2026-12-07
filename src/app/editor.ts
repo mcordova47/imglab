@@ -50,6 +50,7 @@ import { editTextLayer, syncTextRasters } from "./textRaster";
 import { canvasFontsChanged, canvasFontsSettled } from "./fonts";
 import { withFontPreview, type FontPreview } from "./fontPreview";
 import { fontsToEmbed, useEmbeddedFonts } from "./openFonts";
+import { gpuStartupMessage } from "./webgpuMessage";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -121,7 +122,7 @@ class Editor {
       this.renderer.set(r);
       return r;
     } catch (e) {
-      this.fatal.set(String((e as Error)?.message ?? e));
+      this.fatal.set(gpuStartupMessage(e, !!navigator.gpu));
       return null;
     }
   }

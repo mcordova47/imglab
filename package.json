@@ -16,11 +16,16 @@
     "selftest": "node scripts/dev.mjs",
     "preselftest": "node scripts/check-env.mjs",
     "test:unit": "vitest run",
-    "check": "tsc --noEmit && vitest run"
+    "check": "tsc --noEmit && vitest run",
+    "icon": "node scripts/icon.mjs",
+    "version:bump": "npm version --no-git-tag-version",
+    "setup:updater": "node scripts/setup-updater.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "fflate": "^0.8.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

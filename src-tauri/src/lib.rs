@@ -3,6 +3,7 @@
 
 mod fonts;
 mod open_fonts;
+mod updates;
 
 use image::{ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
 use percent_encoding::percent_decode_str;
@@ -273,6 +274,8 @@ const QUIT_MENU_ID: &str = "imglab-quit";
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .menu(app_menu)
         .on_menu_event(|app, event| {
             if event.id() == QUIT_MENU_ID {
@@ -299,6 +302,7 @@ pub fn run() {
             open_fonts::open_font_remove,
             open_fonts::open_font_install_system,
             open_fonts::open_url,
+            updates::updates_enabled,
             quit
         ])
         .run(tauri::generate_context!())
