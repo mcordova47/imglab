@@ -6,6 +6,7 @@ import { outputSize } from "../doc/geometry";
 import { useDocument } from "../doc/store";
 import { tools } from "../tools/registry";
 import { ForegroundSwatch } from "./ForegroundSwatch";
+import { SnapToggle } from "./SnapToggle";
 
 /** A toolbar button for a registered command. Re-renders with the document, so `enabled` stays current. */
 function CommandButton({ id }: { id: string }) {
@@ -52,6 +53,7 @@ export function Toolbar() {
           ))}
         </div>
       )}
+      <SnapToggle />
       <ForegroundSwatch />
       <span className="spacer" />
       {canvas && (

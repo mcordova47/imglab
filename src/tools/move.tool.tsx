@@ -4,6 +4,16 @@ import { useObservable } from "../app/observable";
 import { isEnabled, runCommand } from "../commands/registry";
 import { allLayers, findLayer, ROOT_ID, setTransform, translateLayers, type Layer } from "../doc/document";
 import { scaleTextLayer } from "../app/textRaster";
+import { currentCandidates, shouldSnap, snapGuides, snapThreshold } from "../app/snapping";
+import {
+  layerBounds,
+  scaleGuides,
+  selectionBounds,
+  snapMove,
+  snapRotation,
+  snapScalePointer,
+  type SnapGuide,
+} from "../doc/snap";
 import { editTextAt } from "./text.tool";
 import type { Point } from "../doc/geometry";
 import { docStore, useDocument } from "../doc/store";
@@ -31,6 +41,11 @@ import { defineTool } from "./types";
  * Positions: the canvas shows the *output* (after the document's crop and turns),
  * while transforms live in canvas pixels, so pointer positions go through
  * `editor.clientToCanvas` and the overlay is drawn with `editor.canvasToView`.
+ *
+ * Snapping (src/doc/snap.ts): moving and scaling line the selection's bounds up
+ * with the canvas's and other layers' edges and centres, and rotation is pulled to
+ * quarter turns. Holding ⌘ during a drag, or the toolbar's magnet, turns it off.
+ * Arrow-key nudges never snap.
  */
 
 /** Rotation snaps to this with Shift held. */
@@ -90,6 +105,7 @@ function MoveOverlay() {
   const doc = useDocument();
   useObservable(editor.view);
   const selection = useObservable(editor.selection);
+  const guides = useObservable(snapGuides);
   const rootRef = useRef<HTMLDivElement>(null);
   const [, setSize] = useState({ width: 0, height: 0 });
 
@@ -161,10 +177,20 @@ function MoveOverlay() {
           <polygon key={i} className="move-outline" points={outline(b)} />
         ))}
         {single && box && <TransformBox layerId={single.id} box={box} outline={outline(box)} />}
+        {guides.map((g, i) => (
+          <SnapGuideLine key={i} guide={g} />
+        ))}
       </svg>
       <MoveStrip />
     </div>
   );
+}
+
+/** A matched snap line, from canvas pixels to the view (so it follows the document's turns and crop). */
+function SnapGuideLine({ guide: g }: { guide: SnapGuide }) {
+  const a = editor.canvasToView(g.axis === "x" ? { x: g.value, y: g.from } : { x: g.from, y: g.value });
+  const b = editor.canvasToView(g.axis === "x" ? { x: g.value, y: g.to } : { x: g.to, y: g.value });
+  return <line className="snap-guide" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
 }
 
 function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBox; outline: string }) {
@@ -177,17 +203,25 @@ function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBo
     // Text scales by its font size (proportionally), so it's drawn afresh and stays sharp.
     const layer = findLayer(docStore.get().root, layerId);
     const text = layer?.kind === "text" ? layer : null;
+    const candidates = currentCandidates([layerId]);
+    const corner = !!handle.hx && !!handle.hy;
     followDrag(
       e,
       (ev) => {
-        if (text) {
-          docStore.update((d) => scaleTextLayer(d, text, handle, canvasPoint(ev)), { group: "move:scale" });
-          return;
+        let p = canvasPoint(ev);
+        let sides = { x: 0, y: 0 };
+        if (candidates && shouldSnap(ev)) {
+          const proportional = !!text || corner !== ev.shiftKey;
+          ({ p, sides } = snapScalePointer(t, w, h, handle, p, ev.shiftKey, proportional, candidates, snapThreshold()));
         }
-        const next = scaleTransform(t, w, h, handle, canvasPoint(ev), ev.shiftKey);
-        docStore.update((d) => setTransform(d, layerId, next), { group: "move:scale" });
+        if (text) docStore.update((d) => scaleTextLayer(d, text, handle, p), { group: "move:scale" });
+        else docStore.update((d) => setTransform(d, layerId, scaleTransform(t, w, h, handle, p, ev.shiftKey)), { group: "move:scale" });
+        const scaled = candidates && (sides.x || sides.y) ? findLayer(docStore.get().root, layerId) : null;
+        const bounds = scaled && layerBounds(scaled);
+        // Text snaps only as finely as its font size steps, so its guides allow a little.
+        snapGuides.set(bounds ? scaleGuides(bounds, sides, candidates!, text ? snapThreshold() : undefined) : []);
       },
-      docStore.endGroup,
+      endDrag,
     );
   };
 
@@ -197,10 +231,12 @@ function TransformBox({ layerId, box, outline }: { layerId: string; box: LayerBo
     followDrag(
       e,
       (ev) => {
-        const next = rotateTransform(t, from, canvasPoint(ev), ev.shiftKey ? SNAP_DEGREES : 0);
+        const turned = rotateTransform(t, from, canvasPoint(ev), ev.shiftKey ? SNAP_DEGREES : 0);
+        // Shift's steps already include the quarter turns; otherwise a gentle pull to them.
+        const next = !ev.shiftKey && shouldSnap(ev) ? { ...turned, rotation: snapRotation(turned.rotation) } : turned;
         docStore.update((d) => setTransform(d, layerId, next), { group: "move:rotate" });
       },
-      docStore.endGroup,
+      endDrag,
     );
   };
 
@@ -262,6 +298,12 @@ function MoveStrip() {
   );
 }
 
+/** End a drag: one undo step, and no guides left behind. */
+function endDrag() {
+  docStore.endGroup();
+  snapGuides.set([]);
+}
+
 // ── Tool ────────────────────────────────────────────────────────────────────
 
 const DOUBLE_CLICK_MS = 400;
@@ -293,12 +335,21 @@ export default defineTool({
     }
     const ids = selectedIds();
     if (!ids.length) return;
-    // Whole canvas pixels, so 1:1 layers stay sharp.
+    const box = selectionBounds(editor.selectedLayers().filter((l) => l.id !== ROOT_ID));
+    const candidates = box && currentCandidates(ids);
     let applied = { x: 0, y: 0 };
     return {
       move(ev) {
         const p = canvasPoint(ev);
-        const total = { x: Math.round(p.x - start.x), y: Math.round(p.y - start.y) };
+        const raw = { x: p.x - start.x, y: p.y - start.y };
+        // Whole canvas pixels, so 1:1 layers stay sharp, unless snapped exactly onto a line.
+        const total = { x: Math.round(raw.x), y: Math.round(raw.y) };
+        if (box && candidates && shouldSnap(ev)) {
+          const snap = snapMove(box, raw.x, raw.y, candidates, snapThreshold());
+          if (snap.snappedX) total.x = snap.dx;
+          if (snap.snappedY) total.y = snap.dy;
+          snapGuides.set(snap.guides);
+        } else snapGuides.set([]);
         const dx = total.x - applied.x;
         const dy = total.y - applied.y;
         if (!dx && !dy) return;
@@ -306,7 +357,7 @@ export default defineTool({
         docStore.update((d) => translateLayers(d, ids, dx, dy), { group: "move:drag" });
       },
       up() {
-        docStore.endGroup();
+        endDrag();
       },
     };
   },
