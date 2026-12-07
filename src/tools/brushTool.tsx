@@ -31,6 +31,7 @@ import {
   type BrushSettings,
   type PaintPlan,
 } from "./brushCore";
+import { chain, cleanStabilizer, loadStabilizer, makeStabilizer, MAX_STRENGTH, MIN_STRENGTH, type StabilizerSettings } from "./stabilizer";
 import { defineTool, type Tool } from "./types";
 
 /**
@@ -48,6 +49,11 @@ import { defineTool, type Tool } from "./types";
  * Pointer positions go through `editor.clientToCanvas`, so strokes land in canvas
  * pixels whatever the document's crop and turns; the cursor is a circle of the
  * brush's size at the current zoom.
+ *
+ * With the stabilizer on (src/tools/stabilizer.ts), pointer samples become brush
+ * tip positions first (Rope or Window), and those go through the usual smoothing.
+ * While drawing, the cursor sits at the tip; in Rope mode a faint line shows the
+ * string to the pointer.
  */
 
 type Kind = "brush" | "eraser";
@@ -75,6 +81,27 @@ export function setBrushSettings(kind: Kind, change: Partial<BrushSettings>) {
     // Storage full or unavailable: the setting still applies for this run.
   }
 }
+
+const stabilizerKey = (kind: Kind) => `imglab.${kind}.stabilizer`;
+
+/** Each tool's stabilizer, remembered between runs (off by default). */
+export const stabilizerSettings: Record<Kind, Observable<StabilizerSettings>> = {
+  brush: new Observable(loadStabilizer(storage(), stabilizerKey("brush"))),
+  eraser: new Observable(loadStabilizer(storage(), stabilizerKey("eraser"))),
+};
+
+export function setStabilizerSettings(kind: Kind, change: Partial<StabilizerSettings>) {
+  const next = cleanStabilizer({ ...stabilizerSettings[kind].get(), ...change });
+  stabilizerSettings[kind].set(next);
+  try {
+    storage()?.setItem(stabilizerKey(kind), JSON.stringify(next));
+  } catch {
+    // As for the brush settings.
+  }
+}
+
+/** During a stabilized stroke: the brush tip and the pointer (canvas px), for the cursor. */
+const stabilized = new Observable<{ tip: Point; pointer: Point; rope: boolean } | null>(null);
 
 /** The pointer over the canvas (client coordinates), for the cursor; null when it's elsewhere. */
 const hover = new Observable<{ clientX: number; clientY: number } | null>(null);
@@ -148,7 +175,17 @@ function startStroke(kind: Kind, e: PointerEvent) {
   if (p.kind === "new-layer") editor.select([target.layerId]);
   if (message) hint(message);
 
-  const smoother = new StrokeSmoother(at, 0.5 / editor.view.get().zoom);
+  const zoom = editor.view.get().zoom;
+  const stab = stabilizerSettings[kind].get();
+  // Canvas px per screen px here (the crop doesn't scale, but measure rather than assume).
+  const b = editor.clientToCanvas(e.clientX + 1, e.clientY);
+  const canvasPerScreen = Math.hypot(b.x - at.x, b.y - at.y) || 1 / zoom;
+  const stabilizer = makeStabilizer(stab, at, canvasPerScreen);
+  const smoother = chain(stabilizer, new StrokeSmoother(at, 0.5 / zoom));
+  const show = (pointer: Point) => {
+    if (stab.on) stabilized.set({ tip: stabilizer.tip, pointer, rope: stab.mode === "rope" });
+  };
+  show(at);
   const extend = (points: Point[]) => {
     if (!points.length) return;
     for (const q of points) op = extendStroke(op, q.x, q.y);
@@ -161,11 +198,17 @@ function startStroke(kind: Kind, e: PointerEvent) {
       // Every sample since the last event (trackpads report faster than frames).
       const samples = ev.getCoalescedEvents?.() ?? [];
       const points: Point[] = [];
-      for (const s of samples.length ? samples : [ev]) points.push(...smoother.add(editor.clientToCanvas(s.clientX, s.clientY)));
+      let pointer = at;
+      for (const s of samples.length ? samples : [ev]) {
+        pointer = editor.clientToCanvas(s.clientX, s.clientY);
+        points.push(...smoother.add(pointer));
+      }
+      show(pointer);
       extend(points);
     },
     up(ev: PointerEvent) {
       extend(smoother.finish(editor.clientToCanvas(ev.clientX, ev.clientY)));
+      stabilized.set(null);
       docStore.endGroup();
       const n = op.points.length;
       lastEnd = { point: { x: op.points[n - 2], y: op.points[n - 1] }, canvas: docStore.get().canvas };
@@ -212,15 +255,29 @@ function useBrushKeys(kind: Kind) {
 const CROSSHAIR_BELOW = 4;
 
 function BrushCursor({ kind }: { kind: Kind }) {
-  const at = useObservable(hover);
+  const pointerAt = useObservable(hover);
+  const stab = useObservable(stabilized);
   const { size } = useObservable(brushSettings[kind]);
   const { zoom } = useObservable(editor.view);
   const ref = useRef<SVGSVGElement>(null);
   const rect = ref.current?.getBoundingClientRect();
+  // During a stabilized stroke the circle is at the brush tip, not the pointer.
+  const tip = stab && editor.canvasToView(stab.tip);
+  const at = tip ?? (pointerAt && rect && { x: pointerAt.clientX - rect.left, y: pointerAt.clientY - rect.top });
+  let rope = null;
+  if (stab && tip) {
+    const p = editor.canvasToView(stab.pointer);
+    rope = (
+      <g className="brush-rope">
+        {stab.rope && <line x1={tip.x} y1={tip.y} x2={p.x} y2={p.y} />}
+        <circle className="brush-rope-tip" cx={tip.x} cy={tip.y} r={2} />
+        <circle className="brush-rope-pointer" cx={p.x} cy={p.y} r={2.5} />
+      </g>
+    );
+  }
   let content = null;
-  if (at && rect) {
-    const x = at.clientX - rect.left;
-    const y = at.clientY - rect.top;
+  if (at) {
+    const { x, y } = at;
     const r = (size / 2) * zoom;
     const tiny = r < CROSSHAIR_BELOW;
     const cross = `M${x - 7},${y}h4M${x + 3},${y}h4M${x},${y - 7}v4M${x},${y + 3}v4`;
@@ -235,6 +292,7 @@ function BrushCursor({ kind }: { kind: Kind }) {
   }
   return (
     <svg ref={ref} className="brush-cursor-svg">
+      {rope}
       {content}
     </svg>
   );
@@ -242,6 +300,8 @@ function BrushCursor({ kind }: { kind: Kind }) {
 
 function BrushStrip({ kind }: { kind: Kind }) {
   const s = useObservable(brushSettings[kind]);
+  const stab = useObservable(stabilizerSettings[kind]);
+  const setStab = (change: Partial<StabilizerSettings>) => setStabilizerSettings(kind, change);
   useDocument();
   useObservable(editor.selection);
   useObservable(paintTarget);
@@ -285,6 +345,41 @@ function BrushStrip({ kind }: { kind: Kind }) {
         <input type="range" min={1} max={100} value={Math.round(s.opacity * 100)} onChange={(e) => set({ opacity: Number(e.target.value) / 100 })} />
         <span className="brush-value">{pct(s.opacity)}</span>
       </label>
+      <label title="Stabilizer: the brush trails the pointer, for steady lines">
+        <input type="checkbox" checked={stab.on} onChange={(e) => setStab({ on: e.target.checked })} />
+        Stabilizer
+      </label>
+      {stab.on && (
+        <div className="segmented brush-stabilizer-mode">
+          <button
+            className={stab.mode === "rope" ? "on" : ""}
+            title="Rope: the brush only moves when the pointer pulls its string tight"
+            onClick={() => setStab({ mode: "rope" })}
+          >
+            Rope
+          </button>
+          <button
+            className={stab.mode === "window" ? "on" : ""}
+            title="Window: the brush follows the average of the pointer's recent path"
+            onClick={() => setStab({ mode: "window" })}
+          >
+            Window
+          </button>
+        </div>
+      )}
+      {stab.on && (
+        <label title={stab.mode === "rope" ? "The string's length" : "How much of the path is averaged"}>
+          <input
+            type="range"
+            className="brush-stabilizer-strength"
+            min={MIN_STRENGTH}
+            max={MAX_STRENGTH}
+            value={stab.strength}
+            onChange={(e) => setStab({ strength: Number(e.target.value) })}
+          />
+          <span className="brush-value">{stab.strength}</span>
+        </label>
+      )}
       {onMask && (
         <span className="brush-mask" title="Painting a mask: white shows, black hides. X swaps them.">
           Mask
@@ -307,7 +402,10 @@ function overlayFor(kind: Kind) {
 }
 
 // Hide the cursor when switching tools.
-editor.activeTool.subscribe(() => hover.set(null));
+editor.activeTool.subscribe(() => {
+  hover.set(null);
+  stabilized.set(null);
+});
 
 /** The brush or the eraser, as a tool. */
 export function brushTool(kind: Kind, t: Pick<Tool, "id" | "label" | "shortcut" | "order">): Tool {
