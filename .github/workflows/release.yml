@@ -16,7 +16,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [packaging] # TEMPORARY: test run before the workflow is on main
   workflow_dispatch:
 
 permissions:
