@@ -202,19 +202,45 @@ export function createOpInstance(opId: string): OpInstance {
   };
 }
 
-/** The adjustments every layer and group carries, in this order. */
+/**
+ * The adjustments every layer and group carries, in this order (which is also the
+ * order they run in and are listed in): tonal, then colour, then the effect-like ones.
+ */
 const DEFAULT_OPS = [
   "exposure",
   "brightness",
   "contrast",
+  "levels",
   "curves",
   "shadows-highlights",
   "white-balance",
   "saturation",
   "blur",
+  "threshold",
+  "invert",
 ].filter((id) => opRegistry.has(id));
 
 export const defaultOps = (): OpInstance[] => DEFAULT_OPS.map(createOpInstance);
+
+/**
+ * Give every layer the default adjustments it lacks (documents saved before an
+ * adjustment existed), each at its place in the default order. Layers that have
+ * them all keep their identity. New uids: call `reserveUids` on the document first.
+ */
+export function withDefaultOps<L extends Layer>(layer: L): L {
+  const children = layer.kind === "group" ? layer.children.map(withDefaultOps) : null;
+  const missing = DEFAULT_OPS.filter((id) => !layer.ops.some((op) => op.opId === id));
+  const sameChildren = !children || children.every((c, i) => c === (layer as GroupLayer).children[i]);
+  if (!missing.length && sameChildren) return layer;
+  let ops = [...layer.ops];
+  for (const id of missing) {
+    // After the nearest earlier default op the layer has (or first).
+    const before = DEFAULT_OPS.slice(0, DEFAULT_OPS.indexOf(id)).reverse();
+    const at = before.map((b) => ops.findIndex((op) => op.opId === b)).find((i) => i >= 0) ?? -1;
+    ops = [...ops.slice(0, at + 1), createOpInstance(id), ...ops.slice(at + 1)];
+  }
+  return { ...layer, ops, ...(children ? { children } : {}) };
+}
 
 const base = (name: string): Omit<LayerBase, "id"> => ({
   name,

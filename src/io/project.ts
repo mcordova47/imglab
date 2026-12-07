@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import type { SourceFile } from "../app/sources";
-import { allLayers, type Document, type ImageRef } from "../doc/document";
+import { allLayers, reserveUids, withDefaultOps, type Document, type ImageRef } from "../doc/document";
 import { normalizeEffects } from "../doc/effects";
 import { normalizePaint, paintSources } from "../doc/paint";
 import { mimeForPath } from "./files";
@@ -174,6 +174,8 @@ export function migrate(json: unknown): Document {
   }
   // Layers saved before effects existed have no `effects` list. Paint and masks
   // are checked too, so a damaged list can't reach the renderer.
+  // Adjustments added since the project was saved are added at their defaults.
   const loaded = doc as unknown as Document;
-  return { ...loaded, root: normalizePaint(normalizeEffects(loaded.root)) };
+  reserveUids(loaded);
+  return { ...loaded, root: withDefaultOps(normalizePaint(normalizeEffects(loaded.root))) };
 }

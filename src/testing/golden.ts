@@ -1,6 +1,7 @@
 import { checkBlend } from "./blendCheck";
 import { compositeCases } from "./compositeCases";
 import { effectCases } from "./effectCases";
+import { inkCases } from "./inkCases";
 import { outlineCases } from "./outlineCases";
 import { overlayCases } from "./overlayCases";
 import { OVERLAP_ROW, paintCases } from "./paintCases";
@@ -12,7 +13,7 @@ import { createOpInstance, type OpInstance } from "../doc/document";
 import { log } from "../io/files";
 import { opRegistry } from "../ops/registry";
 import { isCurveParam, type ParamValue } from "../ops/types";
-import type { Renderer } from "../render/Renderer";
+import type { Renderer, RGBAImage } from "../render/Renderer";
 import { fixtureBitmap } from "./fixture";
 import { cropOutput, identityOutput, type Geometry } from "../doc/geometry";
 import { checkBoxDownsample, checkExactTurns, checkGeometry, geometryCases } from "./geometryTests";
@@ -97,7 +98,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     }
   }
   // Layers and compositing, and text layers.
-  const composites: ReturnType<typeof compositeCases> = [
+  const composites: (ReturnType<typeof compositeCases>[number] & { check?: (image: RGBAImage) => string | null })[] = [
     ...compositeCases(renderer, { id: "test", name: "fixture", width, height }),
     ...textCases({ id: "test", name: "fixture", width, height }),
     ...effectCases(renderer, { id: "test", name: "fixture", width, height }),
@@ -105,6 +106,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...overlayCases(renderer, { id: "test", name: "fixture", width, height }),
     ...paintCases(renderer, { id: "test", name: "fixture", width, height }),
     ...brushCases(renderer, { id: "test", name: "fixture", width, height }),
+    ...inkCases(renderer),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);
@@ -138,6 +140,14 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
       } else {
         log(`golden: ${c.name}: overlapping stamps stay at 50% (within ${worst}/255 of 64)`);
       }
+    }
+    // Cases can check their own result (e.g. clean black ink on white paper).
+    const problem = c.check?.(image);
+    if (problem) {
+      failed++;
+      log(`golden: FAIL ${c.name}: ${problem}`);
+    } else if (c.check) {
+      log(`golden: ${c.name}: check passed`);
     }
     // Blend modes are also checked against an independent CPU implementation.
     if (c.blend && c.gradient) {

@@ -2,10 +2,12 @@ import { layerLabel, resetOps, setParam, type Layer, type OpInstance } from "../
 import { docStore } from "../doc/store";
 import { getOp } from "../ops/registry";
 import type { CurvesValue } from "../ops/spline";
-import type { CurveParamDef, NumberParamDef, OpDef, ParamDef } from "../ops/types";
+import type { CurveParamDef, NumberParamDef, ParamDef } from "../ops/types";
+import { AdjustmentSection } from "./AdjustmentSection";
 import { CurveEditor } from "./CurveEditor";
+import { hasHistogram, OpHistogram } from "./OpHistogram";
 
-function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
+function ParamSlider({ op, param, hideLabel }: { op: OpInstance; param: NumberParamDef; hideLabel?: boolean }) {
   const value = (op.params[param.key] as number | undefined) ?? param.default;
   const set = (v: number) => docStore.update((d) => setParam(d, op.uid, param.key, v));
   // A drag, or a run of arrow-key nudges, on one slider is one undo step. The step
@@ -18,7 +20,7 @@ function ParamSlider({ op, param }: { op: OpInstance; param: NumberParamDef }) {
   };
   return (
     <label className="param" onDoubleClick={() => set(param.default)} title="Double-click to reset">
-      <span className="param-label">{param.label}</span>
+      <span className="param-label">{hideLabel ? "" : param.label}</span>
       <span className="param-value">{value}</span>
       <input
         type="range"
@@ -51,15 +53,11 @@ function CurveParam({ op, param }: { op: OpInstance; param: CurveParamDef }) {
   );
 }
 
-/** Picks the control for a param by its kind. */
+/** Picks the control for a param by its kind. A lone slider named like its section needs no label. */
 function ParamControl({ op, param }: { op: OpInstance; param: ParamDef }) {
-  return param.kind === "curve" ? <CurveParam op={op} param={param} /> : <ParamSlider op={op} param={param} />;
-}
-
-/** A small heading, unless the op is one control that already shows its name. */
-function OpName({ def }: { def: OpDef }) {
-  if (def.params.length === 1 && def.params[0].label === def.name) return null;
-  return <h3 className="op-name">{def.name}</h3>;
+  if (param.kind === "curve") return <CurveParam op={op} param={param} />;
+  const def = getOp(op.opId);
+  return <ParamSlider op={op} param={param} hideLabel={def.params.length === 1 && param.label === def.name} />;
 }
 
 /** The adjustments of one layer, group, or the whole image. */
@@ -77,12 +75,12 @@ export function Adjustments({ layer, disabled }: { layer: Layer | null; disabled
         )}
       </div>
       {layer?.ops.map((op) => (
-        <section key={op.uid} className="op">
-          <OpName def={getOp(op.opId)} />
+        <AdjustmentSection key={op.uid} layerId={layer.id} op={op}>
+          {hasHistogram(op.opId) && <OpHistogram layer={layer} op={op} />}
           {getOp(op.opId).params.map((p) => (
             <ParamControl key={p.key} op={op} param={p} />
           ))}
-        </section>
+        </AdjustmentSection>
       ))}
     </section>
   );
