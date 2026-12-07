@@ -813,6 +813,93 @@ button.icon-button:hover:not(:disabled) {
   gap: 5px;
 }
 
+/* The mask badge: click to paint on the mask, ⌥-click to look at it. */
+button.layer-mask {
+  padding: 0;
+  cursor: pointer;
+}
+
+.layer-mask-props button {
+  white-space: nowrap;
+}
+
+button.layer-mask.reveal:hover:not(:disabled) {
+  background: #fff;
+}
+
+button.layer-mask.hide:hover:not(:disabled) {
+  background: #2a2a2e;
+}
+
+.layer-mask.targeted {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.layer-mask.viewing {
+  box-shadow: 0 0 0 3px rgba(106, 168, 255, 0.45);
+}
+
+/* ── Selections (src/app/selection.ts, src/tools/marquee.tool.tsx, lasso.tool.tsx) ── */
+
+/* Marching ants, over the canvas whatever tool is active. */
+canvas.selection-ants {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.overlay > .selection-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.selection-draft-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.selection-draft,
+.selection-draft-under {
+  fill: none;
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.selection-draft-under {
+  stroke: #fff;
+}
+
+.selection-draft {
+  stroke: #000;
+  stroke-dasharray: 4 4;
+  animation: selection-march 0.6s linear infinite;
+}
+
+@keyframes selection-march { to { stroke-dashoffset: -8; } }
+
+.selection-strip .segmented button {
+  display: grid;
+  place-items: center;
+  padding: 3px 8px;
+}
+
+.selection-strip .segmented svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+
+.selection-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 /* Foreground colour swatch in the toolbar (src/ui/ForegroundSwatch.tsx) */
 .fg-swatch {
   position: relative;

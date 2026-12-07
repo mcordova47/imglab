@@ -14,6 +14,10 @@ import {
 import { addMask, deleteMask, setMaskEnabled } from "../doc/paint";
 import { RemoveBackgroundButton } from "./RemoveBackgroundButton";
 import { addPaintLayer } from "../commands/paint.command";
+import { maskFromSelection } from "../commands/select.command";
+import { paintTarget } from "../app/paintTarget";
+import { maskView } from "../app/maskView";
+import { pixelSelection } from "../app/selection";
 import { docStore, useDocument } from "../doc/store";
 import { BLEND_GROUPS, BLEND_MODES } from "../render/blendModes";
 
@@ -102,6 +106,7 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
   /** Press on a row: select it, and drag it to move it (not the whole image). */
   const onRowPointerDown = (e: React.PointerEvent, layer: Layer) => {
     if (e.button !== 0 || renaming) return;
+    paintTarget.set(null); // the row means the layer itself, not its mask
     select(e, layer.id);
     if (layer.id === ROOT_ID || e.metaKey || e.shiftKey) return;
     const start = { x: e.clientX, y: e.clientY };
@@ -214,7 +219,7 @@ export function LayersPanel({ disabled }: { disabled: boolean }) {
               {!isRoot && layer.blend !== "normal" && (
                 <span className="meta">{BLEND_MODES.find((m) => m.id === layer.blend)?.name}</span>
               )}
-              {layer.mask && <MaskBadge mask={layer.mask} />}
+              {layer.mask && <MaskBadge layerId={layer.id} mask={layer.mask} />}
               {/* Right: show/hide. */}
               {!isRoot && (
                 <button
@@ -261,16 +266,37 @@ function Brush() {
 
 /**
  * A layer's mask, at a glance: white where everything starts shown, black where
- * it starts hidden, struck through while switched off.
+ * it starts hidden, struck through while switched off. Clicking it selects the
+ * layer with its mask as where brushes and selection fills go (highlighted);
+ * clicking the row goes back to the layer. ⌥-click shows the mask itself on the
+ * canvas, until it's clicked again.
  */
-function MaskBadge({ mask }: { mask: LayerMask }) {
+function MaskBadge({ layerId, mask }: { layerId: string; mask: LayerMask }) {
+  const target = useObservable(paintTarget);
+  const viewing = useObservable(maskView) === layerId;
+  // Highlighted whenever brushes and fills go to this mask (planPaint in src/tools/brushCore.ts).
+  const targeted = !!target?.mask && target.layerId === layerId;
   const shows = (mask.base === "reveal") !== !!mask.inverted;
   const state = mask.enabled ? "on" : "off";
+  const onClick = (e: React.MouseEvent) => {
+    if (e.altKey && !viewing) {
+      maskView.set(layerId);
+      editor.status.set("Showing the mask (white shows, black hides). Click its badge again to go back.");
+      return;
+    }
+    if (viewing) editor.status.set("");
+    maskView.set(null);
+    editor.select([layerId]);
+    paintTarget.set({ layerId, mask: true });
+  };
   return (
-    <span
-      className={`layer-mask ${shows ? "reveal" : "hide"} ${state}`}
-      title={`Mask${mask.enabled ? "" : " (off)"}`}
+    <button
+      className={`layer-mask ${shows ? "reveal" : "hide"} ${state} ${targeted ? "targeted" : ""} ${viewing ? "viewing" : ""}`}
+      title={`Mask${mask.enabled ? "" : " (off)"}: click to paint on it, ⌥-click to see it`}
       aria-label={`Mask ${state}`}
+      aria-pressed={targeted}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={onClick}
     />
   );
 }
@@ -296,6 +322,7 @@ function Eye({ open }: { open: boolean }) {
 
 /** Opacity and blend mode of the selected layer. */
 function LayerProps({ layer }: { layer: Layer }) {
+  const selecting = useObservable(pixelSelection).length > 0;
   const group = `opacity:${layer.id}`;
   const setOpacity = (v: number) =>
     docStore.update((d) => setLayerProps(d, layer.id, { opacity: v / 100 }), { group });
@@ -341,6 +368,15 @@ function LayerProps({ layer }: { layer: Layer }) {
       </label>
       <div className="layer-mask-props">
         <span className="param-label">Mask</span>
+        {selecting && (
+          <button
+            className="link"
+            title={layer.mask ? "Reveal the selected area in the mask" : "Mask from selection: show only the selected area"}
+            onClick={maskFromSelection}
+          >
+            {layer.mask ? "+ Selection" : "From selection"}
+          </button>
+        )}
         {layer.mask ? (
           <>
             <label className="check">

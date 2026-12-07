@@ -17,10 +17,13 @@ export function useKeyboardShortcuts() {
 
     const onDown = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
-      for (const c of commands.values()) {
-        if (!c.shortcut || !matchesShortcut(e, c.shortcut)) continue;
+      // Several commands can share a shortcut (Delete clears a pixel selection if
+      // there is one, else deletes the layer): the first that's enabled gets it.
+      const matching = [...commands.values()].filter((c) => c.shortcut && matchesShortcut(e, c.shortcut));
+      if (matching.length) {
         e.preventDefault();
-        if (e.repeat || !(c.enabled?.() ?? true)) return;
+        const c = matching.find((m) => m.enabled?.() ?? true);
+        if (e.repeat || !c) return;
         c.run();
         if (c.onRelease) held.set(e.key.toLowerCase(), c);
         return;

@@ -11,6 +11,7 @@ import {
   type PaintLayer,
   type Transform,
 } from "./layers";
+import { regionBounds } from "./region";
 
 /**
  * Paint as data: the operations that make a paint layer's pixels or a layer
@@ -54,14 +55,31 @@ export interface StrokeOp {
   pressure?: readonly number[];
 }
 
-/**
- * A region of the canvas, for fills. Selections define more kinds later (a lasso's
- * polygon, a selection mask); each adds a variant here and a case in the renderer.
- */
-export type FillRegion =
+/** One shape of the canvas: everything, a rectangle, an ellipse, or a closed polygon. */
+export type ShapeRegion =
   | { kind: "all" }
   | { kind: "rect"; x: number; y: number; width: number; height: number }
-  | { kind: "ellipse"; x: number; y: number; width: number; height: number };
+  | { kind: "ellipse"; x: number; y: number; width: number; height: number }
+  /**
+   * A closed polygon (a lasso), flat [x0, y0, x1, y1, …] in canvas px. A
+   * self-crossing outline fills by the nonzero rule, so a loop stays filled.
+   */
+  | { kind: "polygon"; points: readonly number[] };
+
+/**
+ * A step of a combined region (a selection, src/app/selection.ts): add a shape,
+ * subtract one, or invert everything so far. Coverage starts at 0 and each step
+ * changes it in order (add c + s − c·s, subtract c·(1 − s), invert 1 − c), so
+ * antialiased edges compose.
+ */
+export type RegionStep = { op: "add" | "subtract"; shape: ShapeRegion } | { op: "invert" };
+
+/**
+ * A region of the canvas, for fills: a shape, or shapes combined in order (a
+ * selection made with Shift and ⌥, or inverted). New kinds add a variant here and
+ * a case in the renderer's region shader (src/render/paint.ts).
+ */
+export type FillRegion = ShapeRegion | { kind: "combined"; steps: readonly RegionStep[] };
 
 /** Fill a region with a colour (or erase it). */
 export interface FillOp {
@@ -318,9 +336,10 @@ export function paintOpBounds(
       y0 = Math.min(y0, op.points[i + 1] - r);
       y1 = Math.max(y1, op.points[i + 1] + r);
     }
-  } else if (op.type === "fill" && op.region.kind !== "all") {
-    const g = op.region;
-    [x0, y0, x1, y1] = [g.x - 1, g.y - 1, g.x + g.width + 1, g.y + g.height + 1];
+  } else if (op.type === "fill") {
+    const b = regionBounds(op.region, canvas);
+    if (!b) return null;
+    [x0, y0, x1, y1] = [b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1];
   } else {
     [x0, y0, x1, y1] = [0, 0, canvas.width, canvas.height];
   }

@@ -7,6 +7,7 @@ import { outlineCases } from "./outlineCases";
 import { overlayCases } from "./overlayCases";
 import { OVERLAP_ROW, paintCases } from "./paintCases";
 import { brushCases } from "./brushCases";
+import { selectionCases } from "./selectionCases";
 import { textCases } from "./textCases";
 import { useDocument, useImage, useOps } from "./scene";
 import { invoke } from "@tauri-apps/api/core";
@@ -109,6 +110,7 @@ export async function runGoldenTests(renderer: Renderer, update: boolean): Promi
     ...brushCases(renderer, { id: "test", name: "fixture", width, height }),
     ...inkCases(renderer),
     ...colorToAlphaCases(renderer),
+    ...selectionCases(renderer, { id: "test", name: "fixture", width, height }),
   ];
   for (const c of composites) {
     useDocument(renderer, c.doc);

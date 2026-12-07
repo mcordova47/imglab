@@ -51,6 +51,7 @@ import { canvasFontsChanged, canvasFontsSettled } from "./fonts";
 import { withFontPreview, type FontPreview } from "./fontPreview";
 import { fontsToEmbed, useEmbeddedFonts } from "./openFonts";
 import { gpuStartupMessage } from "./webgpuMessage";
+import { maskView, withMaskView } from "./maskView";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -109,7 +110,7 @@ class Editor {
         log(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`),
       );
       const sync = () => {
-        const doc = withFontPreview(docStore.get(), this.fontPreview.get(), editTextLayer);
+        const doc = withMaskView(withFontPreview(docStore.get(), this.fontPreview.get(), editTextLayer), maskView.get());
         syncTextRasters(r, doc.root);
         r.setScene({ canvas: doc.canvas, root: doc.root });
         this.syncOutput();
@@ -118,6 +119,7 @@ class Editor {
       docStore.subscribe(sync);
       canvasFontsChanged.subscribe(sync); // a user-installed font finished loading
       this.fontPreview.subscribe(sync);
+      maskView.subscribe(sync);
       this.geometryPreview.subscribe(() => this.syncOutput());
       this.renderer.set(r);
       return r;
@@ -462,6 +464,7 @@ class Editor {
   exportImage() {
     // Exporting mid-crop: apply the crop tool's draft first (leaving a tool applies it).
     if (this.geometryPreview.get()) this.activeTool.set("hand");
+    maskView.set(null); // export the image, not a mask being looked at
     if (this.renderer.get() && docStore.get().canvas) this.exportPrompt.set(true);
   }
 

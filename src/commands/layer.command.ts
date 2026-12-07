@@ -1,6 +1,7 @@
 import { editor } from "../app/editor";
 import { deleteLayers, groupLayers, ROOT_ID, ungroup } from "../doc/document";
 import { docStore } from "../doc/store";
+import { hasSelection } from "../app/selection";
 import { defineCommand } from "./types";
 
 /** Selected layers other than the whole image. */
@@ -53,13 +54,15 @@ export default [
     label: "Delete layer",
     shortcut: "Backspace",
     run: deleteSelected,
-    enabled: () => selectedIds().length > 0,
+    // With pixels selected, Delete clears them instead (select.command.ts).
+    enabled: () => selectedIds().length > 0 && !hasSelection(),
   }),
   defineCommand({
     id: "layer.delete-forward",
     label: "Delete layer",
     shortcut: "Delete",
     run: deleteSelected,
-    enabled: () => selectedIds().length > 0,
+    // With pixels selected, Delete clears them instead (select.command.ts).
+    enabled: () => selectedIds().length > 0 && !hasSelection(),
   }),
 ];

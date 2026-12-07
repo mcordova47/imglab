@@ -1,5 +1,6 @@
 import type { Transform } from "../doc/layers";
 import { paintOpBounds, strokeStamps, type FillRegion, type PaintOp, type StrokeOp } from "../doc/paint";
+import { encodeRegion } from "../doc/region";
 import { blendModeIndex } from "./blendModes";
 import { COLOR_FNS, COMPOSITE_FN, FULLSCREEN_VS } from "./shaders";
 
@@ -74,22 +75,71 @@ fn fs(v: V) -> @location(0) vec4f {
 }
 `;
 
-/** Coverage of a fill region (see FillRegion): 0 all, 1 rect, 2 ellipse; rect = x, y, w, h. */
+/**
+ * Coverage of a fill region (see FillRegion), as laid out by `encodeRegion`
+ * (src/doc/region.ts): steps that add, subtract or invert shapes in order, each
+ * shape antialiased over about a pixel. Polygons use the nonzero rule and the
+ * distance to their nearest edge. `regionCoverage` there is the same maths on the CPU.
+ */
 const REGION_SHADER = /* wgsl */ `
-struct R { rect: vec4f, kind: f32 };
-@group(0) @binding(0) var<uniform> r: R;
+@group(0) @binding(0) var<storage, read> d: array<f32>;
 ${FULLSCREEN_VS}
+fn pt(i: u32) -> vec2f { return vec2f(d[i], d[i + 1u]); }
+fn polygon(p: vec2f, first: u32, n: u32) -> f32 {
+  var d2 = 1e30;
+  var near_left = false;
+  var winding = 0;
+  for (var i = 0u; i < n; i++) {
+    let a = pt(first + 2u * i);
+    let e = pt(first + 2u * ((i + 1u) % n)) - a;
+    let w = p - a;
+    let t = clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+    let v = w - e * t;
+    let cross = e.x * w.y - e.y * w.x;
+    if (dot(v, v) < d2) {
+      d2 = dot(v, v);
+      near_left = cross > 0.0;
+    }
+    if (a.y <= p.y) {
+      if (a.y + e.y > p.y && cross > 0.0) { winding++; }
+    } else if (a.y + e.y <= p.y && cross < 0.0) { winding--; }
+  }
+  // An edge with the inside on both sides (a lasso crossing itself) is no edge.
+  let across = winding + select(1, -1, near_left);
+  if (winding != 0 && across != 0) { return 1.0; }
+  let dist = sqrt(d2);
+  return clamp(0.5 + select(-dist, dist, winding != 0), 0.0, 1.0);
+}
+fn shape(p: vec2f, o: u32) -> f32 {
+  let kind = d[o + 1u];
+  let xy = vec2f(d[o + 2u], d[o + 3u]);
+  let wh = vec2f(d[o + 4u], d[o + 5u]);
+  if (kind > 2.5) { return polygon(p, u32(d[o + 6u]), u32(d[o + 7u])); }
+  if (kind > 1.5) {
+    let half = max(wh * 0.5, vec2f(1e-3));
+    let q = (p - xy - half) / half;
+    return clamp(0.5 - (length(q) - 1.0) * min(half.x, half.y), 0.0, 1.0);
+  }
+  if (kind > 0.5) {
+    let a = clamp(min(p - xy, xy + wh - p) + 0.5, vec2f(0.0), vec2f(1.0));
+    return a.x * a.y;
+  }
+  return 1.0;
+}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let p = pos.xy;
-  var c = 1.0;
-  if (r.kind > 1.5) {
-    let half = max(r.rect.zw * 0.5, vec2f(1e-3));
-    let q = (p - r.rect.xy - half) / half;
-    c = clamp(0.5 - (length(q) - 1.0) * min(half.x, half.y), 0.0, 1.0);
-  } else if (r.kind > 0.5) {
-    let a = clamp(min(p - r.rect.xy, r.rect.xy + r.rect.zw - p) + 0.5, vec2f(0.0), vec2f(1.0));
-    c = a.x * a.y;
+  var c = 0.0;
+  let steps = u32(d[0]);
+  for (var i = 0u; i < steps; i++) {
+    let o = 4u + i * 8u;
+    let op = d[o];
+    if (op > 1.5) {
+      c = 1.0 - c;
+    } else {
+      let s = shape(p, o);
+      c = select(c + s - c * s, c * (1.0 - s), op > 0.5);
+    }
   }
   return vec4f(c);
 }
@@ -283,7 +333,7 @@ export class PaintRasterizer {
         if (!box || op.opacity <= 0) return;
         const [coverage] = this.host.scratch();
         if (op.type === "stroke") this.encodeStamps(encoder, op, coverage);
-        else this.encodeRegion(encoder, op.region, coverage);
+        else this.encodeRegion(encoder, op.region, coverage, box);
         this.encodeApply(encoder, op.color, op.opacity, op.mode === "erase", t, box);
         return;
       }
@@ -328,10 +378,14 @@ export class PaintRasterizer {
     this.passes++;
   }
 
-  private encodeRegion(encoder: GPUCommandEncoder, region: FillRegion, target: GPUTexture) {
-    const kind = region.kind === "all" ? 0 : region.kind === "rect" ? 1 : 2;
-    const rect = region.kind === "all" ? [0, 0, 0, 0] : [region.x, region.y, region.width, region.height];
-    const uniform = this.buffer(GPUBufferUsage.UNIFORM, new Float32Array([...rect, kind, 0, 0, 0]));
+  /** The region's coverage into `target` (cleared first), computed only within `box` (what the apply reads). */
+  private encodeRegion(
+    encoder: GPUCommandEncoder,
+    region: FillRegion,
+    target: GPUTexture,
+    box: { x: number; y: number; width: number; height: number },
+  ) {
+    const data = this.buffer(GPUBufferUsage.STORAGE, encodeRegion(region));
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: this.host.viewOf(target), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
     });
@@ -340,9 +394,10 @@ export class PaintRasterizer {
       0,
       this.device.createBindGroup({
         layout: this.regionPipeline.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: { buffer: uniform } }],
+        entries: [{ binding: 0, resource: { buffer: data } }],
       }),
     );
+    pass.setScissorRect(box.x, box.y, box.width, box.height);
     pass.draw(3);
     pass.end();
     this.passes++;
