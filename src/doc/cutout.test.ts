@@ -28,8 +28,10 @@ describe("subject cutout mask", () => {
     if (op.type !== "raster") throw new Error("expected a raster op");
     expect(op.source).toBe(cutout);
     expect(op.opacity).toBe(1);
-    // Half-size cutout pixels: twice the layer's scale, same centre, flip and rotation.
-    expect(op.transform).toEqual({ x: 120, y: 90, scaleX: 1, scaleY: -1, rotation: 30 });
+    // In the layer's own space (linked): centred, half-size cutout pixels drawn at twice
+    // the size, whatever the layer's placement, flip and rotation.
+    expect(op.transform).toEqual({ x: 0, y: 0, scaleX: 2, scaleY: 2, rotation: 0 });
+    expect(op.space).toBeUndefined();
   });
 
   it("replaces an existing mask (painted or inverted), and leaves other layers alone", () => {

@@ -47,7 +47,7 @@ export function wave(x0: number, x1: number, y: number, amplitude: number, n = 2
 export const OVERLAP_ROW = 144;
 
 /** A soft round grey dab on black, opaque: what a subject cutout's mask looks like. */
-function softDisc(size: number): ImageData {
+export function softDisc(size: number): ImageData {
   const data = new Uint8ClampedArray(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -61,7 +61,7 @@ function softDisc(size: number): ImageData {
   return new ImageData(data, size, size);
 }
 
-const DISC: ImageRef = { id: "soft-disc", name: "soft-disc", width: 64, height: 64 };
+export const DISC: ImageRef = { id: "soft-disc", name: "soft-disc", width: 64, height: 64 };
 
 /**
  * Paint layers and masks over the fixture: strokes at several hardnesses and

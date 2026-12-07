@@ -41,6 +41,7 @@ import { levelsSteps } from "./levelsSelftest";
 import { cutoutSteps } from "./cutoutSelftest";
 import { selectionSteps } from "./selectionSelftest";
 import { clipboardSteps } from "./clipboardSelftest";
+import { linkedMaskSteps } from "./linkedMaskSelftest";
 import { textSession } from "../app/textEditing";
 import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
 import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
@@ -324,6 +325,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   if (!(await cutoutSteps(renderer, input, output))) return false;
   if (!(await selectionSteps(renderer, input, output))) return false;
   if (!(await clipboardSteps(renderer, input, output))) return false;
+  if (!(await linkedMaskSteps(renderer, output))) return false;
   if (!(await openFontSteps(renderer, output))) return false;
   log("selftest: PASS");
   return true;

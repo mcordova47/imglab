@@ -9,14 +9,17 @@ import { rasterOp } from "./paint";
  * layer has no pixels anyway. Brush strokes added later go on top of it, so the
  * mask stays editable.
  *
+ * The mask is linked (in the layer's own space, centred on it; see `maskFrame`),
+ * so the raster is placed independently of where the layer is, and follows it.
  * `cutout` may differ in size from the layer's source (it's scaled to fit).
  */
 export function cutoutMask(layer: ImageLayer, cutout: ImageRef): LayerMask {
-  const t = layer.transform;
   const transform = {
-    ...t,
-    scaleX: (t.scaleX * layer.source.width) / cutout.width,
-    scaleY: (t.scaleY * layer.source.height) / cutout.height,
+    x: 0,
+    y: 0,
+    scaleX: layer.source.width / cutout.width,
+    scaleY: layer.source.height / cutout.height,
+    rotation: 0,
   };
   return { enabled: true, base: "hide", ops: [rasterOp(cutout, transform)] };
 }

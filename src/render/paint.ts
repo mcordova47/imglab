@@ -1,4 +1,6 @@
+import { compose, IDENTITY, type Affine } from "../doc/geometry";
 import type { Transform } from "../doc/layers";
+import { invert, invertible, stretch } from "../doc/transform";
 import { paintOpBounds, strokeStamps, type FillRegion, type PaintOp, type StrokeOp } from "../doc/paint";
 import { encodeRegion } from "../doc/region";
 import { blendModeIndex } from "./blendModes";
@@ -16,6 +18,12 @@ import { COLOR_FNS, COMPOSITE_FN, FULLSCREEN_VS } from "./shaders";
  * erase. Because the coverage is built first and applied once, stamps overlapping
  * within one stroke never build up past the stroke's opacity. A raster op
  * composites its source, placed, over the target.
+ *
+ * A list may be in another space than the canvas (a linked mask is in its layer's
+ * own space; see src/doc/paint.ts): `render` takes the `frame` that maps it to
+ * canvas pixels, and each op is drawn through it (and through its own `space`),
+ * at canvas resolution, so a mask scaled up stays crisp. Stamps and regions map
+ * their coordinates in the shaders; a raster op's placement is composed with it.
  *
  * Caching, for interactive painting: each target keeps `base` (every op but the
  * last) and `result` (base plus the last). While a stroke is dragged, the last op
@@ -36,6 +44,8 @@ interface Cache {
   /** The ops drawn into `base` (a prefix of `ops`, or all of them after an undo). */
   baseOps: readonly PaintOp[];
   epoch: number;
+  /** The list's space → canvas the textures were drawn with. */
+  frame: Affine;
   base: Target | null;
   result: Target;
 }
@@ -48,20 +58,37 @@ export interface PaintHost {
   viewOf(t: GPUTexture): GPUTextureView;
   /** A canvas-size working texture (TEXTURE_BINDING, STORAGE, RENDER_ATTACHMENT, COPY_SRC/DST). */
   createTarget(label: string): Target;
-  /** Composite `sourceId` placed by `t` at `opacity` over `below` into `dst` (canvas size). False if the source isn't loaded. */
-  composite(encoder: GPUCommandEncoder, sourceId: string, t: Transform, opacity: number, below: GPUTextureView, dst: GPUTextureView): boolean;
+  /**
+   * Composite `sourceId` placed by `t` (then mapped by `frame`, unless null) at
+   * `opacity` over `below` into `dst` (canvas size). False if the source isn't loaded.
+   */
+  composite(
+    encoder: GPUCommandEncoder,
+    sourceId: string,
+    t: Transform,
+    frame: Affine | null,
+    opacity: number,
+    below: GPUTextureView,
+    dst: GPUTextureView,
+  ): boolean;
   /** A uniform/vertex buffer to destroy once this evaluation's GPU work is done. */
   pending(buffer: GPUBuffer): void;
 }
 
+/**
+ * Round stamps, in the op's own coordinates: `fwd` maps them to canvas pixels
+ * (`fwd_t` its translation) and `inv` back, so a stamp on a turned or squashed
+ * layer's mask turns and squashes with it. `pad` is a canvas pixel in op units.
+ */
 const STAMP_SHADER = /* wgsl */ `
-struct S { canvas: vec2f, radius: f32, inner: f32 };
+struct S { canvas: vec2f, radius: f32, inner: f32, fwd: vec4f, fwd_t: vec2f, pad: f32, inv: vec4f, inv_t: vec2f };
 @group(0) @binding(0) var<uniform> s: S;
 struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) centre: vec2f };
 @vertex
 fn vs(@builtin(vertex_index) i: u32, @location(0) centre: vec2f) -> V {
   let corners = array(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
-  let p = centre + corners[i] * (s.radius + 1.0);
+  let l = centre + corners[i] * (s.radius + s.pad);
+  let p = s.fwd.xy * l.x + s.fwd.zw * l.y + s.fwd_t;
   var out: V;
   out.pos = vec4f(p.x / s.canvas.x * 2.0 - 1.0, 1.0 - p.y / s.canvas.y * 2.0, 0.0, 1.0);
   out.centre = centre;
@@ -69,7 +96,8 @@ fn vs(@builtin(vertex_index) i: u32, @location(0) centre: vec2f) -> V {
 }
 @fragment
 fn fs(v: V) -> @location(0) vec4f {
-  let d = length(v.pos.xy - v.centre) / s.radius;
+  let q = s.inv.xy * v.pos.x + s.inv.zw * v.pos.y + s.inv_t;
+  let d = length(q - v.centre) / s.radius;
   let c = 1.0 - smoothstep(s.inner, 1.0, d);
   return vec4f(c);
 }
@@ -80,9 +108,15 @@ fn fs(v: V) -> @location(0) vec4f {
  * (src/doc/region.ts): steps that add, subtract or invert shapes in order, each
  * shape antialiased over about a pixel. Polygons use the nonzero rule and the
  * distance to their nearest edge. `regionCoverage` there is the same maths on the CPU.
+ *
+ * The region is in the op's own coordinates: `m.inv` maps canvas pixels to them
+ * (a linked mask's layer may be moved, turned or scaled), and `m.k` is how many
+ * canvas pixels one of their units spans, so edges stay about a canvas pixel soft.
  */
 const REGION_SHADER = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> d: array<f32>;
+struct M { inv: vec4f, inv_t: vec2f, k: f32 };
+@group(0) @binding(1) var<uniform> m: M;
 ${FULLSCREEN_VS}
 fn pt(i: u32) -> vec2f { return vec2f(d[i], d[i + 1u]); }
 fn polygon(p: vec2f, first: u32, n: u32) -> f32 {
@@ -108,7 +142,7 @@ fn polygon(p: vec2f, first: u32, n: u32) -> f32 {
   let across = winding + select(1, -1, near_left);
   if (winding != 0 && across != 0) { return 1.0; }
   let dist = sqrt(d2);
-  return clamp(0.5 + select(-dist, dist, winding != 0), 0.0, 1.0);
+  return clamp(0.5 + select(-dist, dist, winding != 0) * m.k, 0.0, 1.0);
 }
 fn shape(p: vec2f, o: u32) -> f32 {
   let kind = d[o + 1u];
@@ -118,17 +152,17 @@ fn shape(p: vec2f, o: u32) -> f32 {
   if (kind > 1.5) {
     let half = max(wh * 0.5, vec2f(1e-3));
     let q = (p - xy - half) / half;
-    return clamp(0.5 - (length(q) - 1.0) * min(half.x, half.y), 0.0, 1.0);
+    return clamp(0.5 - (length(q) - 1.0) * min(half.x, half.y) * m.k, 0.0, 1.0);
   }
   if (kind > 0.5) {
-    let a = clamp(min(p - xy, xy + wh - p) + 0.5, vec2f(0.0), vec2f(1.0));
+    let a = clamp(min(p - xy, xy + wh - p) * m.k + 0.5, vec2f(0.0), vec2f(1.0));
     return a.x * a.y;
   }
   return 1.0;
 }
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-  let p = pos.xy;
+  let p = m.inv.xy * pos.x + m.inv.zw * pos.y + m.inv_t;
   var c = 0.0;
   let steps = u32(d[0]);
   for (var i = 0u; i < steps; i++) {
@@ -187,6 +221,8 @@ export class PaintRasterizer {
   private caches = new Map<string, Cache>();
   private readonly stampPipeline: GPURenderPipeline;
   private readonly regionPipeline: GPURenderPipeline;
+  /** Writes zero coverage: clears just an op's box of the scratch texture. */
+  private readonly zeroPipeline: GPURenderPipeline;
   private readonly applyPipeline: GPUComputePipeline;
   /** Passes (clears, stamps, regions, applies, copies) spent by the latest evaluation. */
   passes = 0;
@@ -221,6 +257,14 @@ export class PaintRasterizer {
       vertex: { module: region, entryPoint: "vs" },
       fragment: { module: region, entryPoint: "fs", targets: [{ format: "rgba16float" }] },
     });
+    const zero = module("paint zero", `${FULLSCREEN_VS}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(0.0); }`);
+    this.zeroPipeline = device.createRenderPipeline({
+      label: "paint zero",
+      layout: "auto",
+      vertex: { module: zero, entryPoint: "vs" },
+      fragment: { module: zero, entryPoint: "fs", targets: [{ format: "rgba16float" }] },
+    });
     this.applyPipeline = device.createComputePipeline({
       label: "paint apply",
       layout: "auto",
@@ -246,26 +290,35 @@ export class PaintRasterizer {
    * possible (see the class comment). Null for an empty list: nothing to draw,
    * and no texture held. `epoch` changes when source pixels change (raster ops).
    */
-  render(encoder: GPUCommandEncoder, key: string, ops: readonly PaintOp[], epoch: number): GPUTextureView | null {
+  render(
+    encoder: GPUCommandEncoder,
+    key: string,
+    ops: readonly PaintOp[],
+    epoch: number,
+    frame: Affine = IDENTITY,
+  ): GPUTextureView | null {
     if (!ops.length) {
       this.drop(key);
       return null;
     }
     let c = this.caches.get(key);
-    if (c && c.ops === ops && c.epoch === epoch) return c.result.view;
+    const sameFrame = !!c && c.frame.every((v, i) => v === frame[i]);
+    if (c && c.ops === ops && c.epoch === epoch && sameFrame) return c.result.view;
     if (!c) {
-      c = { ops: [], baseOps: [], epoch, base: null, result: this.host.createTarget(`paint ${key}`) };
+      c = { ops: [], baseOps: [], epoch, frame, base: null, result: this.host.createTarget(`paint ${key}`) };
       this.caches.set(key, c);
     }
     const n = ops.length;
     let k = c.baseOps.length;
-    const prefixOk = c.epoch === epoch && k <= n && c.baseOps.every((op, i) => op === ops[i]);
+    // A new frame (the layer moved) redraws everything through it.
+    const prefixOk = c.epoch === epoch && sameFrame && k <= n && c.baseOps.every((op, i) => op === ops[i]);
     if (!prefixOk) {
       k = 0;
       c.baseOps = [];
       this.rebuilds++;
     }
     c.epoch = epoch;
+    c.frame = frame;
     if (k === n) {
       // An undo of the last op: base is exactly the list.
       this.copy(encoder, c.base!, c.result);
@@ -274,7 +327,7 @@ export class PaintRasterizer {
       if (k < n - 1) {
         c.base ??= this.host.createTarget(`paint base ${key}`);
         if (k === 0) this.clear(encoder, c.base);
-        for (let i = k; i < n - 1; i++) this.drawOp(encoder, ops[i], c.base);
+        for (let i = k; i < n - 1; i++) this.drawOp(encoder, ops[i], c.base, frame);
         c.baseOps = ops.slice(0, n - 1);
       }
       if (n === 1) {
@@ -287,7 +340,7 @@ export class PaintRasterizer {
       } else {
         this.copy(encoder, c.base!, c.result);
       }
-      this.drawOp(encoder, ops[n - 1], c.result);
+      this.drawOp(encoder, ops[n - 1], c.result, frame);
     }
     c.ops = ops;
     // A raster op's pixels weren't loaded yet: redraw from scratch next time.
@@ -323,23 +376,27 @@ export class PaintRasterizer {
     this.passes++;
   }
 
-  /** Draw one op onto `t`. A new op type adds a case here. */
-  private drawOp(encoder: GPUCommandEncoder, op: PaintOp, t: Target) {
+  /** Draw one op onto `t`, its list's space mapped to the canvas by `frame`. A new op type adds a case here. */
+  private drawOp(encoder: GPUCommandEncoder, op: PaintOp, t: Target, frame: Affine) {
     const canvas = this.host.canvas();
+    // The op's own coordinates → canvas pixels. Collapsed (a layer scaled to nothing): nothing to draw.
+    const m = op.space ? compose(op.space, frame) : frame;
+    if (!invertible(m)) return;
     switch (op.type) {
       case "stroke":
       case "fill": {
-        const box = paintOpBounds(op, canvas);
+        const box = paintOpBounds(op, canvas, frame);
         if (!box || op.opacity <= 0) return;
         const [coverage] = this.host.scratch();
-        if (op.type === "stroke") this.encodeStamps(encoder, op, coverage);
-        else this.encodeRegion(encoder, op.region, coverage, box);
+        if (op.type === "stroke") this.encodeStamps(encoder, op, coverage, box, m);
+        else this.encodeRegion(encoder, op.region, coverage, box, m);
         this.encodeApply(encoder, op.color, op.opacity, op.mode === "erase", t, box);
         return;
       }
       case "raster": {
         const [, out] = this.host.scratch();
-        if (!this.host.composite(encoder, op.source.id, op.transform, op.opacity, t.view, this.host.viewOf(out))) {
+        const placed = m.every((v, i) => v === IDENTITY[i]) ? null : m;
+        if (!this.host.composite(encoder, op.source.id, op.transform, placed, op.opacity, t.view, this.host.viewOf(out))) {
           this.missingSource = true;
           return;
         }
@@ -350,17 +407,36 @@ export class PaintRasterizer {
     }
   }
 
-  /** The stroke's stamps as coverage, into `target` (cleared first). */
-  private encodeStamps(encoder: GPUCommandEncoder, op: StrokeOp, target: GPUTexture) {
+  /**
+   * The stroke's stamps as coverage, into `target` within `box` (cleared first; the
+   * apply reads only there, so clearing the whole canvas per op isn't needed: that
+   * matters when a moved layer's mask redraws every stroke), mapped to the canvas by `m`.
+   */
+  private encodeStamps(
+    encoder: GPUCommandEncoder,
+    op: StrokeOp,
+    target: GPUTexture,
+    box: { x: number; y: number; width: number; height: number },
+    m: Affine,
+  ) {
     const canvas = this.host.canvas();
     const stamps = strokeStamps(op);
-    const radius = Math.max(0.5, op.size / 2);
+    // One canvas pixel in the op's units (along its least stretched direction).
+    const px = 1 / stretch(m).min;
+    const radius = Math.max(0.5 * px, op.size / 2);
     // At least a pixel of falloff, so even a hard brush has an antialiased edge.
-    const inner = Math.max(0, Math.min(op.hardness, 1 - 1 / radius));
-    const uniform = this.buffer(GPUBufferUsage.UNIFORM, new Float32Array([canvas.width, canvas.height, radius, inner]));
+    const inner = Math.max(0, Math.min(op.hardness, 1 - px / radius));
+    const inv = invert(m);
+    const uniform = this.buffer(
+      GPUBufferUsage.UNIFORM,
+      new Float32Array([canvas.width, canvas.height, radius, inner, ...m, px, 0, ...inv, 0, 0]),
+    );
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: this.host.viewOf(target), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
+      colorAttachments: [{ view: this.host.viewOf(target), loadOp: "load", storeOp: "store" }],
     });
+    pass.setScissorRect(box.x, box.y, box.width, box.height);
+    pass.setPipeline(this.zeroPipeline);
+    pass.draw(3);
     if (stamps.length) {
       const vertices = this.buffer(GPUBufferUsage.VERTEX, stamps);
       pass.setPipeline(this.stampPipeline);
@@ -378,23 +454,31 @@ export class PaintRasterizer {
     this.passes++;
   }
 
-  /** The region's coverage into `target` (cleared first), computed only within `box` (what the apply reads). */
+  /**
+   * The region's coverage into `target`, computed (every pixel written) only within
+   * `box` (what the apply reads), its coordinates mapped to the canvas by `m`.
+   */
   private encodeRegion(
     encoder: GPUCommandEncoder,
     region: FillRegion,
     target: GPUTexture,
     box: { x: number; y: number; width: number; height: number },
+    m: Affine,
   ) {
     const data = this.buffer(GPUBufferUsage.STORAGE, encodeRegion(region));
+    const mapping = this.buffer(GPUBufferUsage.UNIFORM, new Float32Array([...invert(m), stretch(m).min, 0]));
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: this.host.viewOf(target), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
+      colorAttachments: [{ view: this.host.viewOf(target), loadOp: "load", storeOp: "store" }],
     });
     pass.setPipeline(this.regionPipeline);
     pass.setBindGroup(
       0,
       this.device.createBindGroup({
         layout: this.regionPipeline.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: { buffer: data } }],
+        entries: [
+          { binding: 0, resource: { buffer: data } },
+          { binding: 1, resource: { buffer: mapping } },
+        ],
       }),
     );
     pass.setScissorRect(box.x, box.y, box.width, box.height);
