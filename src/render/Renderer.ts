@@ -686,11 +686,18 @@ export class Renderer {
       this.encodeScene(encoder);
       ranChain = true;
     }
+    let watched: { read: () => Promise<Uint8Array> } | null = null;
+    const watch = this.displayWatch;
     if (this.displayDirty || ranChain) {
       this.encodeDisplay(encoder);
       this.displayDirty = false;
+      if (watch && this.result && this.scene.canvas) watched = this.encodeRead(encoder, this.result.view, watch.rect);
     }
     this.device.queue.submit([encoder.finish()]);
+    if (watched && watch) {
+      const seq = this.displaySeq++;
+      this.watchReads.push(watched.read().then((data) => watch.onRead(data, seq)));
+    }
     if (ranChain) {
       this.chainBusy = true;
       this.device.queue.onSubmittedWorkDone().then(() => {
@@ -698,6 +705,28 @@ export class Renderer {
         if (this.chainDirty) this.schedule();
       });
     }
+  }
+
+  private displayWatch: { rect: { x: number; y: number; width: number; height: number }; onRead: (data: Uint8Array, seq: number) => void } | null = null;
+  private displaySeq = 0;
+  private watchReads: Promise<void>[] = [];
+
+  /**
+   * For tests: after every display pass, read `rect` (canvas pixels, 1:1, sRGB
+   * 8-bit RGBA) of the texture that pass drew from, as it was when the pass ran,
+   * and hand it to `onRead` with the pass's sequence number. What the window
+   * showed, frame by frame. Null stops, resolving once every read so far has
+   * been handed over.
+   */
+  async watchDisplay(
+    rect: { x: number; y: number; width: number; height: number } | null,
+    onRead: (data: Uint8Array, seq: number) => void = () => {},
+  ): Promise<void> {
+    this.displayWatch = rect && { rect, onRead };
+    if (rect) return;
+    const reads = this.watchReads;
+    this.watchReads = [];
+    await Promise.all(reads);
   }
 
   /** Evaluate the scene now and resolve when the GPU has finished. Returns elapsed ms. */
