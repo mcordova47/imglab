@@ -778,19 +778,122 @@ button.snap-toggle.on:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
-.font-list {
+.font-dropdown {
   position: absolute;
   z-index: 5;
   top: calc(100% + 2px);
   left: 0;
   right: 0;
-  max-height: 260px;
-  overflow-y: auto;
-  padding: 3px 0;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 5px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.font-list {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 3px 0;
+}
+
+.font-tabs {
+  margin: 6px 6px 3px;
+}
+
+.font-tabs button {
+  flex: 1;
+  line-height: 20px;
+}
+
+.font-chips {
+  display: flex;
+  gap: 3px;
+  padding: 3px 6px 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.font-chips .chip {
+  flex: 1 1 auto;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--muted);
+  background: none;
+  border: 1px solid #44444b;
+  border-radius: 9px;
+}
+
+.font-chips .chip.on {
+  color: var(--text);
+  background: #44444b;
+}
+
+.open-font-list {
+  max-height: 340px;
+}
+
+.open-font-item {
+  padding: 4px 8px 5px;
+}
+
+.open-font-sample {
+  overflow: hidden;
+  font-size: 19px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Until its preview file arrives (it would show in the fallback font). */
+.open-font-sample.loading {
+  opacity: 0.18;
+}
+
+.open-font-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 11px/1.3 -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--muted);
+}
+
+.open-font-have {
+  color: var(--accent);
+}
+
+.font-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--muted);
+}
+
+.spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.open-font-info button.link {
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-decoration-color: #55555c;
+  cursor: pointer;
+}
+
+.open-font-info button.link:hover {
+  color: var(--text);
 }
 
 .font-item {
