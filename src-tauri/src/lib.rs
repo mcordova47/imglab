@@ -2,6 +2,7 @@
 //! The webview does all pixel processing on the GPU; Rust only moves bytes.
 
 mod fonts;
+mod open_fonts;
 
 use image::{ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
 use percent_encoding::percent_decode_str;
@@ -291,6 +292,13 @@ pub fn run() {
             test_config,
             golden_compare,
             fonts::font_families,
+            open_fonts::open_font_catalog,
+            open_fonts::open_font_preview,
+            open_fonts::open_font_download,
+            open_fonts::open_fonts_downloaded,
+            open_fonts::open_font_remove,
+            open_fonts::open_font_install_system,
+            open_fonts::open_url,
             quit
         ])
         .run(tauri::generate_context!())

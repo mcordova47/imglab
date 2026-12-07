@@ -45,8 +45,10 @@ import { Renderer, type View } from "../render/Renderer";
 import { actualSizeView, fitView, panBy, zoomAt, type Size } from "./viewMath";
 import { Observable } from "./observable";
 import { exportSize, saveExportChoice, type ExportSizeChoice } from "./exportSize";
-import { syncTextRasters } from "./textRaster";
+import { editTextLayer, syncTextRasters } from "./textRaster";
 import { canvasFontsChanged, canvasFontsSettled } from "./fonts";
+import { withFontPreview, type FontPreview } from "./fontPreview";
+import { fontsToEmbed, useEmbeddedFonts } from "./openFonts";
 
 /** CSS pixels kept free at the top and bottom when fitting in the crop tool. */
 const CROP_STRIP_SPACE = 56;
@@ -81,6 +83,11 @@ class Editor {
    * the whole image.
    */
   readonly selection = new Observable<readonly string[]>([ROOT_ID]);
+  /**
+   * A font tried on a text layer (hovering the open fonts list): the canvas shows
+   * the layer in it, but the document and its history don't change.
+   */
+  readonly fontPreview = new Observable<FontPreview | null>(null);
 
   private canvas: HTMLCanvasElement | null = null;
   /** Changes whenever a different document is opened or created (for refitting). */
@@ -100,7 +107,7 @@ class Editor {
         log(`GPU error: ${(e as GPUUncapturedErrorEvent).error.message}`),
       );
       const sync = () => {
-        const doc = docStore.get();
+        const doc = withFontPreview(docStore.get(), this.fontPreview.get(), editTextLayer);
         syncTextRasters(r, doc.root);
         r.setScene({ canvas: doc.canvas, root: doc.root });
         this.syncOutput();
@@ -108,6 +115,7 @@ class Editor {
       sync();
       docStore.subscribe(sync);
       canvasFontsChanged.subscribe(sync); // a user-installed font finished loading
+      this.fontPreview.subscribe(sync);
       this.geometryPreview.subscribe(() => this.syncOutput());
       this.renderer.set(r);
       return r;
@@ -368,7 +376,7 @@ class Editor {
     if (!doc.canvas) return false;
     this.status.set(`Saving ${fileName(path)}…`);
     try {
-      await writeFile(path, encodeProject(doc, sourceFiles));
+      await writeFile(path, encodeProject(doc, sourceFiles, await fontsToEmbed(doc)));
       markClean(doc, path);
       this.status.set(`Saved ${fileName(path)}`);
       return true;
@@ -403,7 +411,7 @@ class Editor {
     if (!renderer) return false;
     this.status.set(`Opening ${fileName(path)}…`);
     try {
-      const { doc, sources } = decodeProject(await readFile(path));
+      const { doc, sources, fonts } = decodeProject(await readFile(path));
       // Decode everything before touching the current document, so a failure leaves it as it was.
       const bitmaps = await Promise.all(
         [...sources].map(async ([id, f]) => [id, await decodeBytes(f.bytes, f.mime)] as const),
@@ -416,6 +424,7 @@ class Editor {
         sourceFiles.set(id, sources.get(id)!);
       }
       reserveUids(doc);
+      await useEmbeddedFonts(fonts); // before its text is drawn
       this.session++;
       docStore.reset(doc);
       markClean(doc, path);

@@ -80,3 +80,51 @@ describe("reserveUids", () => {
     expect(Number(newUid("layer").replace(/\D/g, ""))).toBeGreaterThan(9500);
   });
 });
+
+describe("embedded fonts", () => {
+  const ttf = (n: number) => new Uint8Array([0, 1, 0, 0, n, n, n]);
+  const fonts = [
+    {
+      family: "Playfair Display",
+      license: "OFL-1.1",
+      faces: [
+        { style: "Regular", weight: 400, italic: false, file: "PlayfairDisplay-Regular.ttf", bytes: ttf(1) },
+        { style: "Bold Italic", weight: 700, italic: true, file: "PlayfairDisplay-BoldItalic.ttf", bytes: ttf(2) },
+      ],
+    },
+  ];
+
+  it("round-trips fonts in a fonts/ folder listed in document.json", () => {
+    const doc = sampleDoc();
+    const bytes = encodeProject(doc, sources, fonts);
+    const files = unzipSync(bytes);
+    expect(Object.keys(files).filter((p) => p.startsWith("fonts/")).sort()).toEqual([
+      "fonts/0/0-PlayfairDisplay-Regular.ttf",
+      "fonts/0/1-PlayfairDisplay-BoldItalic.ttf",
+    ]);
+    const loaded = decodeProject(bytes);
+    expect(loaded.doc).toEqual(doc);
+    expect(loaded.fonts).toHaveLength(1);
+    expect(loaded.fonts[0].family).toBe("Playfair Display");
+    expect(loaded.fonts[0].license).toBe("OFL-1.1");
+    expect(loaded.fonts[0].faces.map((f) => [f.style, f.weight, f.italic, [...f.bytes]])).toEqual([
+      ["Regular", 400, false, [...ttf(1)]],
+      ["Bold Italic", 700, true, [...ttf(2)]],
+    ]);
+  });
+
+  it("keeps the format version, so readers that predate fonts still open the document", () => {
+    const doc = sampleDoc();
+    const json = JSON.parse(new TextDecoder().decode(unzipSync(encodeProject(doc, sources, fonts))["document.json"]));
+    expect(json.version).toBe(PROJECT_VERSION);
+    expect(migrate(json)).toEqual(doc);
+  });
+
+  it("opens projects without fonts, and skips listed fonts whose files are missing", () => {
+    expect(decodeProject(encodeProject(sampleDoc(), sources)).fonts).toEqual([]);
+    const files = unzipSync(encodeProject(sampleDoc(), sources, fonts));
+    delete files["fonts/0/0-PlayfairDisplay-Regular.ttf"];
+    delete files["fonts/0/1-PlayfairDisplay-BoldItalic.ttf"];
+    expect(decodeProject(zipSync(files)).fonts).toEqual([]);
+  });
+});

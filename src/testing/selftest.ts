@@ -30,6 +30,7 @@ import type { Renderer, RGBAImage } from "../render/Renderer";
 import { moveToolSteps } from "./moveSelftest";
 import { textMoveSteps } from "./textMoveSelftest";
 import { effectsSteps } from "./effectsSelftest";
+import { openFontSteps } from "./openFontsSelftest";
 import { textSession } from "../app/textEditing";
 import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
 import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
@@ -303,6 +304,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   if (!(await moveToolSteps(renderer, input, output))) return false;
   if (!(await textMoveSteps(renderer, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
+  if (!(await openFontSteps(renderer, output))) return false;
   log("selftest: PASS");
   return true;
 }

@@ -20,30 +20,79 @@ export interface InstalledFace {
   weight: number;
   italic: boolean;
   path: string | null;
+  /** The file's bytes, for a face that has no file on this Mac (a font embedded in a project). */
+  data?: Uint8Array;
 }
 
 export interface InstalledFamily {
   family: string;
   /** Upright before italic, then by weight; one per (weight, italic). */
   faces: InstalledFace[];
+  /**
+   * Set for an open font the app has the files of (see openFonts.ts): downloaded
+   * (with its Fontsource `id`) or embedded in the open project (no id).
+   */
+  open?: { id?: string; license: string };
 }
 
-/** Installed families (from Core Text), loaded once. Empty until then. */
+/**
+ * Installed families (from Core Text) and the open fonts the app has the files
+ * of, by name. Loaded once; empty until then.
+ */
 export const fontFamilies = new Observable<readonly InstalledFamily[]>([]);
 let familiesLoad: Promise<readonly InstalledFamily[]> | null = null;
+let systemFamilies: readonly InstalledFamily[] = [];
+/** Open fonts (downloaded or embedded), by lowercase name. They replace a system family of the same name. */
+const openFamilies = new Map<string, InstalledFamily>();
 
-/** Load the installed families if they aren't yet. */
+/** System families plus open ones (which win on a name clash), sorted by name. Pure. */
+export function mergeFamilies(system: readonly InstalledFamily[], open: Iterable<InstalledFamily>): InstalledFamily[] {
+  const byKey = new Map(system.map((f) => [f.family.toLowerCase(), f]));
+  for (const f of open) byKey.set(f.family.toLowerCase(), f);
+  return [...byKey.values()].sort((a, b) => a.family.localeCompare(b.family));
+}
+
+const publishFamilies = () => fontFamilies.set(mergeFamilies(systemFamilies, openFamilies.values()));
+
+/** Load the installed families and downloaded open fonts if they aren't yet. */
 export function loadFontFamilies(): Promise<readonly InstalledFamily[]> {
-  familiesLoad ??= invoke<InstalledFamily[]>("font_families")
-    .then((list) => {
-      fontFamilies.set(list);
-      return list;
+  familiesLoad ??= Promise.all([
+    invoke<InstalledFamily[]>("font_families"),
+    invoke<InstalledFamily[]>("open_fonts_downloaded").catch(() => []),
+  ])
+    .then(([system, downloaded]) => {
+      systemFamilies = system;
+      // Ones added meanwhile (a download, a project's fonts) are newer than the folder's list.
+      for (const f of downloaded) if (!openFamilies.has(f.family.toLowerCase())) openFamilies.set(f.family.toLowerCase(), f);
+      publishFamilies();
+      return fontFamilies.get();
     })
     .catch(() => {
       familiesLoad = null; // e.g. outside the app; try again next time
       return [];
     });
   return familiesLoad;
+}
+
+/**
+ * Add an open font the app now has the files of (downloaded, or embedded in a
+ * project). The canvas draws it from those files from now on.
+ */
+export function addFontFamily(family: InstalledFamily) {
+  const key = family.family.toLowerCase();
+  openFamilies.set(key, family);
+  publishFamilies();
+  if (status.get(key) !== "loading") forgetCanvasFont(key);
+  canvasFontsChanged.set(canvasFontsChanged.get() + 1);
+}
+
+/** Forget an open font (its files were removed): unlisted, and its loaded web fonts dropped. */
+export function removeFontFamily(family: string) {
+  const key = family.toLowerCase();
+  openFamilies.delete(key);
+  publishFamilies();
+  forgetCanvasFont(key);
+  canvasFontsChanged.set(canvasFontsChanged.get() + 1);
 }
 
 export function installedFamily(family: string): InstalledFamily | undefined {
@@ -79,11 +128,25 @@ export type CanvasFontStatus = "native" | "loading" | "loaded" | "unavailable";
 
 const status = new Map<string, CanvasFontStatus>();
 const loads = new Map<string, Promise<void>>();
+/** The web fonts loaded for each family (under its alias). */
+const webFaces = new Map<string, FontFace[]>();
+
+function forgetCanvasFont(key: string) {
+  for (const face of webFaces.get(key) ?? []) document.fonts.delete(face);
+  webFaces.delete(key);
+  status.delete(key);
+}
 /** Bumped whenever a family's status changes (so rasters drawn before can be redrawn). */
 export const canvasFontsChanged = new Observable(0);
 
 const clean = (family: string) => family.replace(/["\\]/g, "");
 const aliasOf = (family: string) => `imglab ${clean(family)}`;
+
+/**
+ * A CSS font-family list for showing `family` in the UI: by name, else the web
+ * font loaded for the canvas (a downloaded open font isn't known to the DOM by name).
+ */
+export const cssFontFamily = (family: string) => `"${clean(family)}", "${aliasOf(family)}"`;
 
 let probe: OffscreenCanvasRenderingContext2D | null = null;
 /** True if a canvas draws `family` rather than a fallback (it changes widths against two different fallbacks). */
@@ -124,17 +187,18 @@ async function loadAsWebFont(family: string) {
   let result: CanvasFontStatus = "unavailable";
   try {
     await loadFontFamilies();
-    const faces = (installedFamily(family)?.faces ?? []).filter((f) => f.path);
+    const faces = (installedFamily(family)?.faces ?? []).filter((f) => f.path || f.data);
     const loaded = await Promise.all(
       faces.map(async (f) => {
         try {
-          const bytes = await readFile(f.path!);
-          const face = new FontFace(aliasOf(family), bytes.buffer as ArrayBuffer, {
+          const bytes = f.data ?? (await readFile(f.path!));
+          const face = new FontFace(aliasOf(family), bytes.slice().buffer as ArrayBuffer, {
             weight: String(f.weight),
             style: f.italic ? "italic" : "normal",
           });
           await face.load();
           document.fonts.add(face);
+          webFaces.set(key, [...(webFaces.get(key) ?? []), face]);
           return true;
         } catch {
           return false; // e.g. a font collection (.ttc) web fonts can't read
