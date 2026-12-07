@@ -1,0 +1,106 @@
+# Builds the Mac app (universal: Apple Silicon and Intel) and its DMG.
+#
+# - Pushing a tag like v0.2.0 makes a DRAFT GitHub Release with the DMG and the
+#   update files attached. Review it on GitHub and publish it: only then do
+#   friends' apps see the update (they read releases/latest, which skips drafts).
+# - Running it by hand (Actions → Release → Run workflow) only builds, and attaches
+#   the DMG to the run as an artifact, for testing. Nothing is released.
+#
+# Update files (imglab.app.tar.gz, its .sig and latest.json) need the signing key
+# that scripts/setup-updater.mjs stores as the TAURI_SIGNING_PRIVATE_KEY secret,
+# and the public key it writes into tauri.conf.json. Until that setup has run, the
+# DMG is still built and released, without update files, and the run shows a
+# warning. See CLAUDE.md → Releasing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the Mac app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      - name: Check the tag matches the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but package.json says $version. Bump the version (npm run version:bump -- <version>), commit, and tag v<version>."
+            exit 1
+          fi
+
+      - name: Decide whether to make update files
+        id: updater
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          pubkey=$(node -p 'require("./src-tauri/tauri.conf.json").plugins.updater.pubkey')
+          if [ -n "$pubkey" ] && [ -n "$SIGNING_KEY" ]; then
+            echo '{ "bundle": { "createUpdaterArtifacts": true } }' > "$RUNNER_TEMP/updater.conf.json"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "args=--config $RUNNER_TEMP/updater.conf.json" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if [ -z "$pubkey" ]; then
+            echo "::warning::Automatic updates aren't set up yet (run node scripts/setup-updater.mjs once). Building the DMG without update files."
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::tauri.conf.json has an updater public key but the TAURI_SIGNING_PRIVATE_KEY secret is missing, so this release couldn't be installed as an update. Set the secret (see CLAUDE.md → Releasing) and push the tag again."
+            exit 1
+          else
+            echo "::warning::The TAURI_SIGNING_PRIVATE_KEY secret is missing. Building the DMG without update files."
+          fi
+
+      - name: Read the release notes template
+        id: notes
+        run: |
+          {
+            echo 'body<<IMGLAB_RELEASE_NOTES'
+            cat .github/release-template.md
+            echo 'IMGLAB_RELEASE_NOTES'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build (and, for a tag, make the draft release)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # Empty when the key has no password, which is what the CLI expects then.
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --target universal-apple-darwin ${{ steps.updater.outputs.args }}
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: imglab ${{ github.ref_name }}
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: true
+          uploadUpdaterJson: ${{ steps.updater.outputs.enabled }}
+
+      - name: Attach the DMG to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: imglab-dmg
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
