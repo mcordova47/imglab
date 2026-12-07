@@ -440,11 +440,15 @@ async function eyedropperHover(renderer: Renderer): Promise<boolean> {
   document.elementFromPoint(at.clientX, at.clientY)!.dispatchEvent(
     new PointerEvent("pointermove", { ...at, bubbles: true, pointerId: 1, pointerType: "mouse" }),
   );
-  await frames(6);
-  const shown = document.querySelector(".eyedropper-loupe .hex")?.textContent ?? null;
   const p = apply(renderer.outputTransform.toSource, editor.clientToImage(at.clientX, at.clientY));
   const c = await renderer.readPixel(p.x, p.y);
   const want = c ? "#" + [c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, "0")).join("") : "None";
+  // The loupe reads back one colour at a time, so when the GPU is busy (other test
+  // runs in parallel) it can take many frames: wait for it rather than a fixed count.
+  const hex = () => document.querySelector(".eyedropper-loupe .hex")?.textContent ?? null;
+  const deadline = performance.now() + 3000;
+  while (hex() !== want && performance.now() < deadline) await frames(1);
+  const shown = hex();
   wrap.dispatchEvent(new PointerEvent("pointerout", { ...at, bubbles: true, relatedTarget: null }));
   await frames(2);
   const afterLeave = document.querySelector(".eyedropper-loupe");

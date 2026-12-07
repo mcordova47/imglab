@@ -171,15 +171,18 @@ export async function moveToolSteps(renderer: Renderer, input: string, output: s
   const turnedImg = await renderer.exportRGBA();
   const q = { x: t.x + 40, y: t.y + 25 };
   const o = apply(invert(out.toSource), q);
-  const before = px(img, q.x, q.y);
-  const after = px(turnedImg, o.x, o.y);
+  // Averaged patches, not single pixels: the crop's fractional edges resample the
+  // turned image between pixels, which shifts single pixels on textured photos.
+  const before = patch(img, q.x, q.y);
+  const after = patch(turnedImg, o.x, o.y);
   const rect = document.querySelector(".canvas-wrap canvas")!.getBoundingClientRect();
   const v = editor.canvasToView(q);
   const back = editor.clientToCanvas(rect.left + v.x, rect.top + v.y);
   const roundTrip = Math.hypot(back.x - q.x, back.y - q.y);
   const diff = Math.max(...[0, 1, 2, 3].map((k) => Math.abs(before[k] - after[k])));
-  log(`selftest: turned + cropped: client↔canvas round trip error ${roundTrip.toExponential(1)} px, pixel difference ${diff}`);
-  if (roundTrip > 1e-6 || diff > 2) return fail("canvas ↔ output conversion doesn't match the renderer");
+  log(`selftest: turned + cropped: client↔canvas round trip error ${roundTrip.toExponential(1)} px, pixel difference ${diff.toFixed(1)}`);
+  // A wrong mapping lands on different content (255 when tested); a correct one stays under 2.
+  if (roundTrip > 1e-6 || diff > 8) return fail("canvas ↔ output conversion doesn't match the renderer");
   docStore.undo();
   docStore.undo(); // show the photo again
 
