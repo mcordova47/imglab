@@ -120,6 +120,7 @@ export async function undoFlashSteps(renderer: Renderer, input: string): Promise
     setBrushSettings("brush", { size: 40, hardness: 1, opacity: 1 });
     setBrushSettings("eraser", { size: 60, hardness: 1, opacity: 1 });
     let runs = 0;
+    let skipped = 0;
     for (const c of cases) {
       for (const pacing of pacings) {
         await c.setup();
@@ -156,21 +157,27 @@ export async function undoFlashSteps(renderer: Renderer, input: string): Promise
         resized.disconnect();
         sizes.delete(size);
 
-        const { firstClean, flashes } = flashedFrames(shown);
         const label = `${c.name}, ${pacing.name} between events`;
+        if (sizes.size) return fail(`${label}: the canvas should keep its size while a stroke starts (${size} → ${[...sizes].join(", ")})`);
+        if (!shown.length) {
+          // The window drew nothing (animation frames paused, as when it's hidden): nothing to judge.
+          log(`selftest: undo flash, ${label}: no frames drawn, skipped`);
+          skipped++;
+          continue;
+        }
+        const { firstClean, flashes } = flashedFrames(shown);
         log(
           `selftest: undo flash, ${label}: ${shown.length} frames watched, ` +
             `${firstClean < 0 ? "never clean" : `clean from frame ${firstClean + 1}`}, ` +
-            `${flashes.length} frame(s) after that showed the undone strokes` +
-            (sizes.size ? `; the canvas changed size from ${size} to ${[...sizes].join(", ")}` : ""),
+            `${flashes.length} frame(s) after that showed the undone strokes`,
         );
         if (firstClean < 0) return fail(`${label}: the display never showed the undone state`);
         if (flashes.length) return fail(`${label}: the undone strokes came back on screen (difference up to ${Math.max(...flashes.map((f) => f.worst))})`);
-        if (sizes.size) return fail(`${label}: the canvas should keep its size while a stroke starts (${size} → ${[...sizes].join(", ")})`);
         runs++;
       }
     }
-    log(`selftest: undo flash OK (${runs} runs)`);
+    if (skipped > runs) return fail(`the window drew no frames in ${skipped} of ${runs + skipped} runs`);
+    log(`selftest: undo flash OK (${runs} runs${skipped ? `, ${skipped} skipped: no frames drawn` : ""})`);
     return true;
   } finally {
     await renderer.watchDisplay(null);
