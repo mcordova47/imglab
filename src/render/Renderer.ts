@@ -20,6 +20,7 @@ import { isCurveParam, MAX_PARAMS, opPasses, packParams, paramEquals } from "../
 import { blendModeIndex } from "./blendModes";
 import { DistanceFields } from "./distanceField";
 import { Histograms } from "./histogram";
+import type { FillRegion } from "../doc/paint";
 import { PaintRasterizer } from "./paint";
 import {
   COMPOSITE_SHADER,
@@ -1676,6 +1677,107 @@ export class Renderer {
     params.destroy();
     out.destroy();
     return { data, width, height };
+  }
+
+  // ── Copy (src/app/clipboard.ts) ──────────────────────────────────────────
+
+  /**
+   * Canvas pixels in `rect` (whole canvas pixels) as sRGB 8-bit RGBA with straight
+   * alpha: the composited image (`layers` null), or `layers` composited on their
+   * own over transparency, as the canvas draws them. With `region`, alpha is
+   * multiplied by the region's antialiased coverage, drawn by the same shader as
+   * selection fills. The GPU work is submitted before this first awaits, so the
+   * document can change right after the call (a cut) without affecting it.
+   */
+  async readCanvas(
+    layers: readonly Layer[] | null,
+    rect: { x: number; y: number; width: number; height: number },
+    region: FillRegion | null = null,
+  ): Promise<RGBAImage> {
+    if (!this.scene.canvas) throw new Error("No image to copy from.");
+    const counters = [this.lastOpPasses, this.lastComposites, this.lastEffectPasses] as const;
+    const encoder = this.device.createCommandEncoder();
+    // Always the edited image, even while the original is shown (as export).
+    const showOriginal = this.showOriginal;
+    this.showOriginal = false;
+    if (showOriginal || this.chainDirty || !this.result) this.encodeScene(encoder);
+    const probe: GroupLayer | null = layers && {
+      kind: "group",
+      id: "clipboard:probe",
+      name: "",
+      visible: true,
+      opacity: 1,
+      blend: "normal",
+      ops: [],
+      effects: [],
+      children: layers,
+    };
+    const source = probe ? this.renderGroup(encoder, probe, false) : this.result;
+    const coverageKey = "clipboard:coverage";
+    const coverage = region && this.paint.render(encoder, coverageKey, [{ type: "fill", id: coverageKey, mode: "paint", color: "#ffffff", opacity: 1, region }], this.epoch);
+    this.showOriginal = showOriginal;
+    [this.lastOpPasses, this.lastComposites, this.lastEffectPasses] = counters;
+    if (showOriginal) this.chainDirty = true;
+
+    const reads = [source?.view ?? null, coverage].map((view) => view && this.encodeRead(encoder, view, rect));
+    this.device.queue.submit([encoder.finish()]);
+    if (probe) {
+      this.groupCache.get(probe.id)?.result?.texture.destroy();
+      this.groupCache.delete(probe.id);
+    }
+    this.paint.drop(coverageKey);
+    this.schedule();
+
+    const [pixels, cover] = await Promise.all(reads.map((r) => r?.read() ?? Promise.resolve(null)));
+    const data = pixels ?? new Uint8Array(rect.width * rect.height * 4); // nothing drawn: transparent
+    if (region) {
+      for (let i = 3; i < data.length; i += 4) data[i] = cover ? Math.round((data[i] * cover[i]) / 255) : 0;
+    }
+    return { data, width: rect.width, height: rect.height };
+  }
+
+  /** Encode a 1:1 read of `rect` from a canvas-space texture; `read` maps it once submitted. */
+  private encodeRead(encoder: GPUCommandEncoder, view: GPUTextureView, rect: { x: number; y: number; width: number; height: number }) {
+    const { width, height } = rect;
+    const params = this.device.createBuffer({ size: 8 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    // The output shader at 1:1: one tap at each pixel centre copies it exactly.
+    this.device.queue.writeBuffer(params, 0, new Float32Array([1, 0, 0, 1, rect.x, rect.y, 1, 0]));
+    const out = this.device.createTexture({
+      size: [width, height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.outputPipeline);
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: this.outputPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: view },
+          { binding: 1, resource: out.createView() },
+          { binding: 2, resource: { buffer: params } },
+        ],
+      }),
+    );
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+    pass.end();
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const buffer = this.device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    encoder.copyTextureToBuffer({ texture: out }, { buffer, bytesPerRow }, [width, height]);
+    return {
+      read: async () => {
+        await buffer.mapAsync(GPUMapMode.READ);
+        const mapped = new Uint8Array(buffer.getMappedRange());
+        const data = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++) data.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
+        buffer.unmap();
+        buffer.destroy();
+        params.destroy();
+        out.destroy();
+        return data;
+      },
+    };
   }
 
   // ── Colour sampling (eyedropper) ─────────────────────────────────────────
