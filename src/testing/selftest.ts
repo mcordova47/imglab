@@ -35,6 +35,7 @@ import { outlineSteps } from "./outlineSelftest";
 import { overlaySteps } from "./overlaySelftest";
 import { openFontSteps } from "./openFontsSelftest";
 import { paintSteps } from "./paintSelftest";
+import { brushSteps } from "./brushSelftest";
 import { textSession } from "../app/textEditing";
 import { editTextLayer, layoutText, textRasterSize, transformAt } from "../app/textRaster";
 import { canvasDraws, canvasFontsSettled, canvasFontStatus, loadFontFamilies, nearestFace } from "../app/fonts";
@@ -312,6 +313,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   if (!(await textMoveSteps(renderer, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   if (!(await paintSteps(renderer, input, output))) return false;
+  if (!(await brushSteps(renderer, input, output))) return false;
   if (!(await openFontSteps(renderer, output))) return false;
   log("selftest: PASS");
   return true;

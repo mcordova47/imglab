@@ -1261,3 +1261,80 @@ button.fx-disclosure {
 .fx-choice .segmented button {
   line-height: 20px;
 }
+
+/* ── Brush and eraser (src/tools/brushTool.tsx); the strip reuses .crop-strip ── */
+
+.overlay > .brush-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.brush-cursor-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Two tones, so the outline shows on light and dark images alike. */
+.brush-cursor-dark,
+.brush-cursor-light {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.brush-cursor-dark {
+  stroke: rgba(0, 0, 0, 0.65);
+  stroke-width: 3;
+}
+
+.brush-cursor-light {
+  stroke: #fff;
+  stroke-width: 1;
+}
+
+.brush-strip {
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.brush-strip label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.brush-strip input[type="range"] {
+  width: 90px;
+  accent-color: var(--accent);
+}
+
+.brush-strip input.brush-size {
+  width: 48px;
+  font: inherit;
+  color: var(--text);
+  background: #1c1c1f;
+  border: 1px solid #44444b;
+  border-radius: 4px;
+  padding: 1px 4px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.brush-strip .brush-value {
+  min-width: 32px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.brush-strip .brush-mask {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #44444b;
+  color: var(--text);
+}
