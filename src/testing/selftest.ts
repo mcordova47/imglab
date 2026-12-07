@@ -29,6 +29,7 @@ import { IDENTITY_CURVES } from "../ops/spline";
 import type { Renderer, RGBAImage } from "../render/Renderer";
 import { moveToolSteps } from "./moveSelftest";
 import { textMoveSteps } from "./textMoveSelftest";
+import { multiSelectSteps } from "./multiSelectSelftest";
 import { effectsSteps } from "./effectsSelftest";
 import { glowsSteps } from "./glowsSelftest";
 import { outlineSteps } from "./outlineSelftest";
@@ -314,6 +315,7 @@ export async function runSelfTest(renderer: Renderer, input: string, output: str
   // The move tool's steps and the round trip each start their own document.
   if (!(await moveToolSteps(renderer, input, output))) return false;
   if (!(await textMoveSteps(renderer, output))) return false;
+  if (!(await multiSelectSteps(renderer, input, output))) return false;
   if (!(await projectRoundTrip(renderer, input, output))) return false;
   if (!(await paintSteps(renderer, input, output))) return false;
   if (!(await brushSteps(renderer, input, output))) return false;

@@ -321,6 +321,17 @@ export function scaleTextLayer(doc: Document, start: TextLayer, handle: ScaleHan
   return setTextProps(doc, start.id, { fontSize }, next);
 }
 
+/**
+ * Scale a text layer by `k` through its font size, centred on canvas point
+ * `centre` (the move tool's shared box, for several layers at once). `start` is
+ * the layer when the drag began.
+ */
+export function scaleTextLayerBy(doc: Document, start: TextLayer, k: number, centre: Point): Document {
+  const fontSize = Math.max(1, Math.round(start.fontSize * k * 10) / 10);
+  const after = layoutText({ ...start, fontSize });
+  return setTextProps(doc, start.id, { fontSize }, snap({ ...start.transform, x: centre.x, y: centre.y }, after));
+}
+
 // ── Placement ────────────────────────────────────────────────────────────────
 
 /**

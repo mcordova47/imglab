@@ -1010,6 +1010,38 @@ canvas.selection-ants {
   pointer-events: all;
 }
 
+/* The selection rectangle dragged on empty canvas. */
+.move-marquee {
+  fill: rgba(106, 168, 255, 0.12);
+  stroke: var(--accent);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  pointer-events: none;
+}
+
+/* Align and distribute: compact icon buttons, set off from the flip buttons. */
+.move-icons {
+  display: flex;
+  gap: 2px;
+  padding-left: 6px;
+  border-left: 1px solid #44444b;
+}
+
+.move-icons button.icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.move-icons svg rect {
+  fill: currentColor;
+  opacity: 0.75;
+}
+
+.move-icons svg line {
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
 /* Snapping (src/app/snapping.ts): the lines a drag matched, and the toolbar's magnet. */
 .snap-guide {
   stroke: #ff3ddc;
