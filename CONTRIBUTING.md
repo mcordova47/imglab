@@ -20,4 +20,4 @@ Examples:
 - Improved: the brush panel takes less room.
 - Fixed: undone brush strokes no longer flash back when you paint again.
 
-When a release is cut, its "What's new" is put together from these lines (see CLAUDE.md → Releasing).
+When a release is cut, `npm run release` puts its "What's new" together from these lines, grouped New, Improved, Fixed, and leaves out the "none"s (see CLAUDE.md → Releasing).
