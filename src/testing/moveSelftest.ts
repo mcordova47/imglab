@@ -141,15 +141,24 @@ export async function moveToolSteps(renderer: Renderer, input: string, output: s
   const corner = px(img, 20, canvas.height - 20);
   log(`selftest: alpha at layer ${centre[3]}, at its faded copy ${copyCentre[3]}, in an empty corner ${corner[3]}`);
   if (centre[3] !== 255 || Math.abs(copyCentre[3] - 128) > 2 || corner[3] !== 0) return fail("unexpected alpha");
-  // The copy is the layer mirrored left-right about its own centre.
-  let worst = 0;
-  for (const [dx, dy] of [[60, 20], [-90, 45], [30, -70], [120, 110]]) {
-    const a = px(img, t.x - dx, t.y + dy);
-    const b = px(img, ct.x + dx, ct.y + dy);
-    worst = Math.max(worst, ...[0, 1, 2].map((k) => Math.abs(a[k] - b[k])));
+  // The copy is the layer mirrored left-right about its own centre. Compare small
+  // averaged patches at many points and judge by the median difference: the centres
+  // fall between pixels, so mirrored points can be a pixel apart, which shows on
+  // sharp edges in some photos. A wrong flip changes nearly every point; exact flip
+  // correctness is pinned by the golden case layers-duplicate-flip.
+  const diffs: number[] = [];
+  for (let dy = -120; dy <= 120; dy += 40) {
+    for (let dx = -120; dx <= 120; dx += 40) {
+      if (dx === 0) continue; // the mirror axis compares a point with itself
+      const a = patch(img, t.x - dx, t.y + dy);
+      const b = patch(img, ct.x + dx, ct.y + dy);
+      diffs.push(Math.max(...[0, 1, 2].map((k) => Math.abs(a[k] - b[k]))));
+    }
   }
-  log(`selftest: flipped copy vs mirrored original, worst channel difference ${worst}`);
-  if (worst > 12) return fail("the copy doesn't look like a mirror image of the original");
+  diffs.sort((x, y) => x - y);
+  const worst = diffs[Math.floor(diffs.length / 2)];
+  log(`selftest: flipped copy vs mirrored original, median channel difference ${worst.toFixed(1)} over ${diffs.length} points`);
+  if (worst > 6) return fail("the copy doesn't look like a mirror image of the original");
 
   // Turned 90° and cropped: layer positions convert through the output transform.
   docStore.update((d) => {
@@ -181,6 +190,15 @@ export async function moveToolSteps(renderer: Renderer, input: string, output: s
   if (!(await snapSteps(input))) return false;
   editor.activeTool.set("hand");
   return true;
+}
+
+/** Mean RGBA of the 9×9 pixels around (x, y). */
+function patch(img: RGBAImage, x: number, y: number): number[] {
+  const sum = [0, 0, 0, 0];
+  for (let j = -4; j <= 4; j++) {
+    for (let i = -4; i <= 4; i++) px(img, x + i, y + j).forEach((v, k) => (sum[k] += v));
+  }
+  return sum.map((v) => v / 81);
 }
 
 function px(img: RGBAImage, x: number, y: number): number[] {
