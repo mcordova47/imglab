@@ -15,7 +15,7 @@ import { BLEND_MODES } from "../render/blendModes";
 import type { Renderer } from "../render/Renderer";
 
 /** A small second image to layer over the fixture: diagonal stripes, with a transparent corner. */
-function stripes(): ImageData {
+export function stripes(): ImageData {
   const W = 96;
   const H = 64;
   const data = new Uint8ClampedArray(W * H * 4);
@@ -32,7 +32,7 @@ function stripes(): ImageData {
   return new ImageData(data, W, H);
 }
 
-const STRIPES: ImageRef = { id: "stripes", name: "stripes", width: 96, height: 64 };
+export const STRIPES: ImageRef = { id: "stripes", name: "stripes", width: 96, height: 64 };
 
 /**
  * A layer for the blend-mode cases, the fixture's size (so it's placed exactly):

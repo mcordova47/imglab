@@ -1,0 +1,127 @@
+/**
+ * A layer effect (drop shadow, glows, inner shadow, overlays…): one file in
+ * src/effects/ named `*.effect.ts` that default-exports `defineEffect({...})`. The
+ * registry picks it up, the sidebar's Effects section lists it and builds its
+ * controls from `params`, and the renderer draws it. Nothing else needs to change.
+ *
+ * Every effect is drawn the same way, as an "alpha-derived fill" in canvas space
+ * (so it can reach beyond the layer, and its angle stays put when the layer
+ * rotates):
+ *
+ *   1. the layer's pixels are placed on a canvas-size texture: that is its shape
+ *   2. the shape's alpha is blurred (`blur`, a Gaussian sigma in canvas px)
+ *   3. optionally inverted (`invert`: for inner shadows and glows)
+ *   4. spread (`spread`, 0..1): pushes the soft edge out, up to a hard edge at 1
+ *   5. moved by `offset` (canvas px)
+ *   6. filled with `color`, at the effect's opacity, with the effect's blend mode
+ *
+ * Where it goes depends on `placement`:
+ *   - "behind": composited into the parent group before the layer (drop shadow,
+ *     outer glow), so a Multiply shadow darkens what is underneath.
+ *   - "inside": clipped to the layer's alpha and combined with the layer's own
+ *     pixels before the layer is composited with its own opacity and blend (inner
+ *     shadow, inner glow, colour overlay).
+ *
+ * An effect is a parameter preset of that pipeline: `fill` maps its params to an
+ * `AlphaFill`. Effects that need a different shape (an outline needs a distance
+ * transform rather than a blur) add a new `shape` kind here and a generator in the
+ * renderer (see `Renderer.encodeShape`); everything after the shape is shared.
+ */
+import type { BlendMode } from "../doc/layers";
+
+export type Placement = "behind" | "inside";
+
+/** Param values: numbers, or colours as sRGB hex strings like "#000000". */
+export type EffectParamValue = number | string;
+export type EffectParams = Readonly<Record<string, EffectParamValue>>;
+
+/** A slider with a number field. `unit` is shown after the value ("px", "%", "°"). */
+export interface EffectNumberParam {
+  kind: "number";
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  default: number;
+  step?: number;
+  unit?: string;
+}
+
+/** An angle in degrees (0 = right, counter-clockwise, as in Photoshop), shown as a small dial. */
+export interface EffectAngleParam {
+  kind: "angle";
+  key: string;
+  label: string;
+  default: number;
+}
+
+export interface EffectColorParam {
+  kind: "color";
+  key: string;
+  label: string;
+  default: string;
+}
+
+export type EffectParamDef = EffectNumberParam | EffectAngleParam | EffectColorParam;
+
+/** How the shape is made from the layer. Only "blur" exists so far; an outline adds e.g. "distance". */
+export interface ShapeSpec {
+  kind: "blur";
+  /** Gaussian sigma in canvas pixels (0 = the hard shape). */
+  sigma: number;
+}
+
+/** The generic pipeline's inputs (see the top of this file). */
+export interface AlphaFill {
+  shape: ShapeSpec;
+  invert: boolean;
+  /** 0..1 */
+  spread: number;
+  /** Canvas pixels. */
+  offset: { x: number; y: number };
+  /** sRGB hex. */
+  color: string;
+}
+
+export interface EffectDef {
+  /** Stored in documents: never rename one. */
+  kind: string;
+  name: string;
+  placement: Placement;
+  /** Stacking within a placement, low first (drawn first): as in Photoshop, the order is fixed. */
+  order: number;
+  /** Starting opacity (0..1) and blend mode of a new effect of this kind. */
+  opacity: number;
+  blend: BlendMode;
+  params: EffectParamDef[];
+  fill: (params: EffectParams) => AlphaFill;
+}
+
+export function defineEffect(def: EffectDef): EffectDef {
+  for (const p of def.params) {
+    if (!/^[a-z][a-zA-Z0-9]*$/.test(p.key)) throw new Error(`effect ${def.kind}: bad param key "${p.key}"`);
+  }
+  return def;
+}
+
+/** A param's value on an effect, falling back to its default. */
+export function paramValue<T extends EffectParamValue>(params: EffectParams, def: { key: string; default: T }): T {
+  const v = params[def.key];
+  return (typeof v === typeof def.default ? v : def.default) as T;
+}
+
+/**
+ * The offset for a light at `angle` degrees (0 = from the right, 90 = from above,
+ * as in Photoshop) casting a shadow `distance` px away: the shadow falls opposite
+ * the light. Canvas y points down.
+ */
+export function offsetFor(angle: number, distance: number): { x: number; y: number } {
+  const r = (angle * Math.PI) / 180;
+  return { x: -Math.cos(r) * distance, y: Math.sin(r) * distance };
+}
+
+/**
+ * "Size" in the UI is how far a soft edge reaches, in canvas px, as in Photoshop.
+ * A Gaussian visibly fades out at about 3 sigma.
+ */
+export const sigmaForSize = (size: number) => Math.max(0, size) / 3;

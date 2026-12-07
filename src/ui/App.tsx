@@ -9,6 +9,8 @@ import { Adjustments } from "./Sidebar";
 import { Toolbar } from "./Toolbar";
 import { Viewport } from "./Viewport";
 import { TextPanel } from "./TextPanel";
+import { EffectsPanel } from "./EffectsPanel";
+import { ROOT_ID } from "../doc/layers";
 import { textSession, textTarget } from "../app/textEditing";
 
 export function App() {
@@ -20,6 +22,7 @@ export function App() {
   const multiple = editor.selectedLayers().length > 1;
   useObservable(textSession); // the Text section follows the text being typed
   const text = textTarget();
+  const focused = multiple ? null : editor.focusedLayer();
   return (
     <div className="app">
       <Toolbar />
@@ -30,7 +33,8 @@ export function App() {
         <aside className="sidebar">
           <LayersPanel disabled={!doc.canvas} />
           {text && <TextPanel layer={text} />}
-          <Adjustments layer={multiple ? null : editor.focusedLayer()} disabled={!doc.canvas} />
+          {doc.canvas && focused && focused.id !== ROOT_ID && <EffectsPanel layer={focused} />}
+          <Adjustments layer={focused} disabled={!doc.canvas} />
         </aside>
       </main>
       <footer className="statusbar">

@@ -122,6 +122,24 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 `;
 
 /**
+ * `composite(below, layer, mode)`: one straight-alpha colour over another with a
+ * blend mode, following the W3C compositing model (colours blended in
+ * sRGB-encoded space). Inputs and output are linear.
+ */
+const COMPOSITE_FN = /* wgsl */ `
+${blendFnWgsl()}
+fn composite(b: vec4f, s: vec4f, mode: i32) -> vec4f {
+  if (s.a <= 0.0) { return b; }
+  let cb = to_srgb(max(b.rgb, vec3f(0.0)));
+  let cs = to_srgb(max(s.rgb, vec3f(0.0)));
+  let mixed = (1.0 - b.a) * cs + b.a * blend_fn(cb, cs, mode);
+  let ao = s.a + b.a * (1.0 - s.a);
+  let co = s.a * mixed + b.a * (1.0 - s.a) * cb;
+  return vec4f(to_linear(co / ao), ao);
+}
+`;
+
+/**
  * Composites one layer onto the group's result so far ("below"), writing a new
  * result. The layer is placed by an affine map from canvas pixels to layer pixels
  * (`m`, `t`); with `exact` set (whole-pixel offset, no scaling or rotation) it's
@@ -148,16 +166,7 @@ struct C {
 @group(0) @binding(3) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var<uniform> c: C;
 ${COLOR_FNS}
-${blendFnWgsl()}
-fn composite(b: vec4f, s: vec4f, mode: i32) -> vec4f {
-  if (s.a <= 0.0) { return b; }
-  let cb = to_srgb(max(b.rgb, vec3f(0.0)));
-  let cs = to_srgb(max(s.rgb, vec3f(0.0)));
-  let mixed = (1.0 - b.a) * cs + b.a * blend_fn(cb, cs, mode);
-  let ao = s.a + b.a * (1.0 - s.a);
-  let co = s.a * mixed + b.a * (1.0 - s.a) * cb;
-  return vec4f(to_linear(co / ao), ao);
-}
+${COMPOSITE_FN}
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let px = vec2i(id.xy);
@@ -178,6 +187,54 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   s.a *= c.opacity;
   textureStore(dst, px, composite(b, s, i32(c.mode)));
+}
+`;
+
+/**
+ * Draws one layer effect (see src/effects/types.ts): the effect's mask, from its
+ * shape (the layer's placed alpha, blurred, in `.a`), read `offset` canvas pixels
+ * back, optionally inverted, then spread; filled with `color` at `color.a` × mask.
+ *
+ * - behind (`inside` 0): composited over `below`, the group's result so far, with
+ *   the effect's blend mode.
+ * - inside (`inside` 1): `below` is the layer's own pixels (in canvas space). The
+ *   fill is blended onto them as if they were opaque, and the layer's alpha is
+ *   kept, so the effect is clipped to the layer.
+ *
+ * Uniform (12 floats): color.rgba (linear rgb, opacity), offset.xy, spread, invert,
+ * mode, inside, pad×2.
+ */
+export const EFFECT_SHADER = /* wgsl */ `
+struct E {
+  color: vec4f,
+  offset: vec2f,
+  spread: f32,
+  invert: f32,
+  mode: f32,
+  inside: f32,
+};
+@group(0) @binding(0) var below: texture_2d<f32>;
+@group(0) @binding(1) var shape: texture_2d<f32>;
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var<uniform> e: E;
+${COLOR_FNS}
+${BILINEAR_FN}
+${COMPOSITE_FN}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let px = vec2i(id.xy);
+  if (any(px >= vec2i(textureDimensions(dst)))) { return; }
+  let b = textureLoad(below, px, 0);
+  var a = clamp(bilinear(shape, vec2f(px) + 0.5 - e.offset, 0).a, 0.0, 1.0);
+  if (e.invert > 0.5) { a = 1.0 - a; }
+  let m = clamp(a / max(1.0 - e.spread, 1e-4), 0.0, 1.0);
+  let fill = vec4f(e.color.rgb, e.color.a * m);
+  if (e.inside > 0.5) {
+    if (b.a <= 0.0) { textureStore(dst, px, b); return; }
+    textureStore(dst, px, vec4f(composite(vec4f(b.rgb, 1.0), fill, i32(e.mode)).rgb, b.a));
+  } else {
+    textureStore(dst, px, composite(b, fill, i32(e.mode)));
+  }
 }
 `;
 
