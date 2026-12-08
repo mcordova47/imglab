@@ -1,8 +1,10 @@
 # Builds the Mac app (universal: Apple Silicon and Intel) and its DMG.
 #
 # - Pushing a tag like v0.2.0 makes a DRAFT GitHub Release with the DMG and the
-#   update files attached. Review it on GitHub and publish it: only then do
-#   friends' apps see the update (they read releases/latest, which skips drafts).
+#   update files attached, and "What's new" from the tag's message (npm run release
+#   writes it from the merged PRs' release notes). Review it on GitHub and publish
+#   it, not as a pre-release: only then do friends' apps see the update (they read
+#   releases/latest, which skips drafts and pre-releases).
 # - Running it by hand (Actions → Release → Run workflow) only builds, and attaches
 #   the DMG to the run as an artifact, for testing. Nothing is released.
 #
@@ -74,12 +76,31 @@ jobs:
             echo "::warning::The TAURI_SIGNING_PRIVATE_KEY secret is missing. Building the DMG without update files."
           fi
 
-      - name: Read the release notes template
+      # npm run release stores "What's new" (from the merged PRs' release notes) as
+      # the tag's message. It replaces the template's placeholder line, so both the
+      # draft and latest.json carry it. A tag without a message keeps the placeholder.
+      - name: Write the release notes
         id: notes
         run: |
+          notes=""
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # actions/checkout may not keep the tag's message, so fetch the tag itself.
+            git fetch --quiet --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+            if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = "tag" ]; then
+              notes=$(git for-each-ref --format='%(contents:body)' "refs/tags/$GITHUB_REF_NAME")
+            fi
+          fi
+          export NOTES="$notes"
           {
             echo 'body<<IMGLAB_RELEASE_NOTES'
-            cat .github/release-template.md
+            node -e '
+              const fs = require("fs");
+              const template = fs.readFileSync(".github/release-template.md", "utf8");
+              const placeholder = "- (Write the changes here before publishing.)";
+              const notes = process.env.NOTES.trim();
+              if (!template.includes(placeholder)) throw new Error("release-template.md lost its placeholder line");
+              process.stdout.write(notes ? template.replace(placeholder, () => notes) : template);
+            '
             echo 'IMGLAB_RELEASE_NOTES'
           } >> "$GITHUB_OUTPUT"
 
